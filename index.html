@@ -57,6 +57,7 @@ button{cursor:pointer}
 .nav button.on{color:var(--teal);font-weight:700}
 .fab{position:fixed;z-index:21;right:max(16px,calc(50% - 244px));bottom:calc(80px + env(safe-area-inset-bottom));width:56px;height:56px;border-radius:50%;border:none;background:var(--ink);color:#fff;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(29,35,39,.25)}
 .chips{display:flex;gap:6px;overflow-x:auto;padding:2px 0 8px}
+.chip.on{background:var(--tsoft);border-color:var(--teal);color:var(--teal)}
 .chip{min-height:44px;flex:none;border:1px solid var(--line2);border-radius:12px;background:#fff;font-weight:700;font-size:14px;padding:0 14px}
 .chip.on{background:var(--ink);color:#fff;border-color:var(--ink)}
 .chip[disabled]{opacity:.5}
@@ -1629,7 +1630,7 @@ function viewList(l){
   <div class="mut small" style="flex:1 1 100%">Tip: escribí «Campera 600 g» o «Remera 150 g x3» y cargo el peso y la cantidad solo.</div></form>`;
   if(grouped){
     h+=W.cats.map(c=>{const its=l.items.filter(i=>(i.cat||'')===c.cat);
-      return `<div class="rw" style="justify-content:space-between;margin:14px 2px 6px"><div class="lab">${esc(c.cat||'Sin categoría')}</div><div class="rw mut small" style="gap:8px">${c.g?F(c.g)+' · ':''}${c.done} de ${c.n}${c.cat?`<button class="btn sm" style="min-height:36px" data-act="licat" data-cat="${esc(c.cat)}">Editar</button>`:''}</div></div>`+its.map(row).join('');}).join('');
+      return `<div class="rw" style="justify-content:space-between;margin:14px 2px 6px"><div class="lab">${esc(c.cat||'Sin categoría')}</div><div class="rw mut small" style="gap:8px">${c.g?F(c.g)+' · ':''}${c.done} de ${c.n}<button class="btn sm" style="min-height:40px;min-width:40px" data-act="liadd" data-cat="${esc(c.cat)}" aria-label="Agregar a ${esc(c.cat||'Sin categoría')}">${svg('plus',18,2.4)}</button>${c.cat?`<button class="btn sm" style="min-height:40px" data-act="licat" data-cat="${esc(c.cat)}">Editar</button>`:''}</div></div>`+its.map(row).join('');}).join('')+`<button class="btn" style="width:100%;margin-top:12px" data-act="liadd" data-cat="" data-new="1">+ Nueva categoría</button>`;
   }else{
     if(pr.total&&!open.length)h+=`<div class="why" style="margin-bottom:10px">Todo listo.</div>`;
     if(!l.items.length)h+=emptyView('La lista está vacía. Escribí arriba lo primero que se te ocurra.');
@@ -1651,9 +1652,12 @@ function sheetList(s){
   <div class="rw"><button class="btn" data-act="closesheet">Cancelar</button><button class="btn pri" style="font-size:16px" data-act="savelistset">Guardar</button></div>
   <div class="rw"><button class="btn sm" data-act="dupelist">Duplicar</button><button class="btn sm" data-act="clearDone">Quitar las hechas</button><button class="btn sm dng" data-act="dellist">Eliminar</button></div>`;}
   if(s.type==='liitem'){const l=listOf(S.listId),i=l.items.find(x=>x.id===s.id);return `<h2>Editar</h2><label class="fld">Texto<input id="it-text" data-focus value="${esc(i.text)}"></label>
-  <label class="fld">Categoría<input id="it-cat" list="dl-cat" autocomplete="off" value="${esc(i.cat||'')}" placeholder="Ej.: Ropa"></label>
+  <div class="fld"><span>Mover a la categoría</span><div class="rw" id="it-chips" style="flex-wrap:wrap;gap:8px">${[...new Set(l.items.map(x=>x.cat).filter(Boolean))].map(c=>`<button type="button" class="chip ${c===(s.cat||'')?'on':''}" data-act="litcat" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}<button type="button" class="chip ${!s.cat?'on':''}" data-act="litcat" data-cat="">Sin categoría</button></div></div>
+  <label class="fld">O escribí una categoría nueva<input id="it-cat" autocomplete="off" placeholder="Nombre de la categoría nueva"></label>
   <div class="rw"><label class="fld" style="flex:2">Peso de cada uno<input id="it-g" inputmode="decimal" value="${i.g?Core.fmtW(i.g):''}" placeholder="350 g o 1,2 kg"></label><label class="fld" style="flex:1">Cantidad<input id="it-q" type="number" inputmode="numeric" min="1" value="${i.qty||1}"></label></div><div class="rw"><button class="btn" data-act="closesheet">Cancelar</button><button class="btn pri" style="font-size:16px" data-act="saveitem" data-id="${i.id}">Guardar</button></div><button class="btn sm dng" data-act="delitem" data-id="${i.id}">Quitar de la lista</button>`;}
-  if(s.type==='licat')return `<h2>Categoría</h2><label class="fld">Nombre<input id="lc-name" data-focus value="${esc(s.cat)}"></label><div class="rw"><button class="btn" data-act="closesheet">Cancelar</button><button class="btn pri" style="font-size:16px" data-act="savelicat">Guardar</button></div><button class="btn sm" data-act="rmlicat">Sacar los ítems de esta categoría (no se borran)</button>`;
+  if(s.type==='liadd')return `<h2>${s.cat?'Agregar a «'+esc(s.cat)+'»':'Agregar ítems'}</h2><form data-form="liaddsheet"><label class="fld">Categoría<input id="la-cat" list="dl-cat" autocomplete="off" ${s.cat?'':'data-focus'} value="${esc(s.cat||'')}" placeholder="Ej.: Ropa"></label>
+  <label class="fld">Qué agregás<input id="la-in" ${s.cat?'data-focus':''} autocomplete="off" placeholder="Escribí y Enter (ej.: Remera 150 g x3)"></label><button class="btn pri" style="width:100%;font-size:16px">Agregar</button></form><div class="mut small" id="la-co">${s.n?'Agregados: '+s.n:'Podés agregar varios seguidos.'}</div><button class="btn blk" data-act="closesheet">Listo</button>`;
+  if(s.type==='licat')return `<h2>Categoría</h2><label class="fld">Nombre<input id="lc-name" data-focus value="${esc(s.cat)}"></label><div class="rw"><button class="btn" data-act="closesheet">Cancelar</button><button class="btn pri" style="font-size:16px" data-act="savelicat">Guardar</button></div><button class="btn sm" data-act="rmlicat">Sacar los ítems de esta categoría (no se borran)</button><button class="btn sm dng" data-act="dellicat">Borrar la categoría con todos sus ítems</button>`;
   return '';
 }
 async function shareList(l){
@@ -2009,7 +2013,7 @@ function celebrateHTML(){
 function sheetHTML(){
   const s=S.sheet;let inner='';
   if(s.type==='task')inner=sheetTask(s);
-  else if(['newlist','listset','liitem','licat'].includes(s.type))inner=sheetList(s);
+  else if(['newlist','listset','liitem','licat','liadd'].includes(s.type))inner=sheetList(s);
   else if(s.type==='res')inner=sheetRes(s);
   else if(s.type==='blk')inner=sheetBlk(s);
   else if(s.type==='eco')inner=sheetEco(s);
@@ -2240,9 +2244,13 @@ function act(a,d,el){
     case 'createlist':{const L=$('#layer'),l=Core.newList(db,L.querySelector('#nl-name').value.trim(),L.querySelector('#nl-pid').value||null,L.querySelector('#nl-tpl').value,Date.now());S.sheet=null;S.listId=l.id;S.tab='proyectos';save();render();window.scrollTo(0,0);break;}
     case 'litog':{const l=listOf(S.listId),i=l&&l.items.find(x=>x.id===d.id);if(i){i.done=!i.done;save();render();}break;}
     case 'lishowdone':S.showDone=!S.showDone;render();break;
-    case 'liedit':S.sheet={type:'liitem',id:d.id};drawLayer();break;
+    case 'liedit':{const l=listOf(S.listId),i=l&&l.items.find(x=>x.id===d.id);S.sheet={type:'liitem',id:d.id,cat:(i&&i.cat)||''};drawLayer();break;}
+    case 'litcat':{S.sheet.cat=d.cat;const L=$('#layer');L.querySelectorAll('#it-chips .chip').forEach(b=>b.classList.toggle('on',(b.dataset.cat||'')===(d.cat||'')));const n=L.querySelector('#it-cat');if(n)n.value='';break;}
+    case 'liadd':S.sheet={type:'liadd',cat:d.cat||'',n:0};drawLayer();break;
+    case 'dellicat':{const l=listOf(S.listId),old=S.sheet.cat,n=l.items.filter(i=>(i.cat||'')===old).length;S.sheet={type:'confirm',title:'¿Borrar categoría?',text:`Se borran «${old}» y sus ${n} ${n===1?'ítem':'ítems'}.`,go:'dodellicat',id:old,ok:'Borrar'};drawLayer();break;}
+    case 'dodellicat':{const l=listOf(S.listId);l.items=l.items.filter(i=>(i.cat||'')!==d.id);S.sheet=null;save();render();break;}
     case 'saveitem':{const l=listOf(S.listId),i=l.items.find(x=>x.id===d.id),v=$('#it-text').value.trim();if(v)i.text=v;
-      i.cat=$('#it-cat').value.trim();const gv=$('#it-g').value.trim();i.g=gv?(Core.parseWeight(gv)||0):0;i.qty=Math.max(1,Math.round(+$('#it-q').value)||1);
+      i.cat=$('#it-cat').value.trim()||(S.sheet&&S.sheet.cat)||'';const gv=$('#it-g').value.trim();i.g=gv?(Core.parseWeight(gv)||0):0;i.qty=Math.max(1,Math.round(+$('#it-q').value)||1);
       if(gv&&Core.parseWeight(gv)==null)toast('No entendí el peso; usá por ejemplo 350 g o 1,2 kg.');S.sheet=null;save();render();break;}
     case 'delitem':{const l=listOf(S.listId);l.items=l.items.filter(x=>x.id!==d.id);S.sheet=null;save();render();break;}
     case 'lireset':{const l=listOf(S.listId);l.items.forEach(i=>i.done=false);save();render();toast('Lista lista para usar de nuevo.');break;}
@@ -2416,6 +2424,12 @@ document.addEventListener('submit',e=>{
   else if(f.dataset.form==='listadd'){
     const i=$('#li-in'),l=listOf(S.listId),v=i.value.trim(),ci=$('#li-cat'),cat=ci?ci.value.trim():'';S.liCat=cat;
     if(l&&v){v.split(/\n|,\s*(?=[A-Za-zÁÉÍÓÚáéíóúñÑ])/).map(x=>x.trim()).filter(Boolean).forEach(x=>{const p=Core.parseItemText(x);l.items.push({id:Core.uid(),text:p.text,done:false,cat,g:p.g,qty:p.qty});});save();render();const n=$('#li-in');if(n)n.focus();}
+  }
+  else if(f.dataset.form==='liaddsheet'){
+    const l=listOf(S.listId),inp=$('#la-in'),v=inp.value.trim(),cat=$('#la-cat').value.trim();
+    if(!l)return;if(!v){inp.focus();return;}
+    v.split(/\n|,\s*(?=[A-Za-zÁÉÍÓÚáéíóúñÑ])/).map(x=>x.trim()).filter(Boolean).forEach(x=>{const p=Core.parseItemText(x);l.items.push({id:Core.uid(),text:p.text,done:false,cat,g:p.g,qty:p.qty});S.sheet.n=(S.sheet.n||0)+1;});
+    S.sheet.cat=cat;save();render();const co=$('#la-co');if(co)co.textContent='Agregados: '+S.sheet.n;const n=$('#la-in');if(n){n.value='';n.focus();}
   }
   else if(f.dataset.form==='capsheet'){
     const i=$('#capsheet-in');if(addInbox(i.value,S.sheet.pid)){
