@@ -1629,8 +1629,10 @@ function viewList(l){
   <input id="li-cat" list="dl-cat" aria-label="Categoría de lo que agregás" autocomplete="off" value="${esc(S.liCat||'')}" placeholder="Categoría (opcional): Ropa, Higiene…" style="flex:1 1 100%;min-height:44px;border:1px solid var(--line2);border-radius:12px;padding:0 12px;font-size:15px;background:#fff"><datalist id="dl-cat">${cats.map(c=>`<option value="${esc(c)}">`).join('')}</datalist>
   <div class="mut small" style="flex:1 1 100%">Tip: escribí «Campera 600 g» o «Remera 150 g x3» y cargo el peso y la cantidad solo.</div></form>`;
   if(grouped){
-    h+=W.cats.map(c=>{const its=l.items.filter(i=>(i.cat||'')===c.cat);
-      return `<div class="rw" style="justify-content:space-between;margin:14px 2px 6px"><div class="lab">${esc(c.cat||'Sin categoría')}</div><div class="rw mut small" style="gap:8px">${c.g?F(c.g)+' · ':''}${c.done} de ${c.n}<button class="btn sm" style="min-height:40px;min-width:40px" data-act="liadd" data-cat="${esc(c.cat)}" aria-label="Agregar a ${esc(c.cat||'Sin categoría')}">${svg('plus',18,2.4)}</button>${c.cat?`<button class="btn sm" style="min-height:40px" data-act="licat" data-cat="${esc(c.cat)}">Editar</button>`:''}</div></div>`+its.map(row).join('');}).join('')+`<button class="btn" style="width:100%;margin-top:12px" data-act="liadd" data-cat="" data-new="1">+ Nueva categoría</button>`;
+    const hid=l.hid||[];
+    h+=`<div class="rw" style="justify-content:flex-end;margin-top:4px"><button class="btn sm" data-act="licolall">${hid.length<W.cats.length?'Ocultar todas':'Mostrar todas'}</button></div>`;
+    h+=W.cats.map(c=>{const closed=hid.includes(c.cat),its=closed?[]:l.items.filter(i=>(i.cat||'')===c.cat);
+      return `<div class="rw" style="justify-content:space-between;margin:14px 2px 6px"><button class="lab" style="background:none;border:none;padding:0;min-height:44px;text-align:left;display:flex;align-items:center;gap:6px;cursor:pointer" data-act="licol" data-cat="${esc(c.cat)}" aria-expanded="${!closed}" aria-label="${closed?'Mostrar':'Ocultar'} ${esc(c.cat||'Sin categoría')}"><span aria-hidden="true">${closed?'▸':'▾'}</span>${esc(c.cat||'Sin categoría')}</button><div class="rw mut small" style="gap:8px">${c.g?F(c.g)+' · ':''}${c.done} de ${c.n}<button class="btn sm" style="min-height:40px;min-width:40px" data-act="liadd" data-cat="${esc(c.cat)}" aria-label="Agregar a ${esc(c.cat||'Sin categoría')}">${svg('plus',18,2.4)}</button>${c.cat?`<button class="btn sm" style="min-height:40px" data-act="licat" data-cat="${esc(c.cat)}">Editar</button>`:''}</div></div>`+its.map(row).join('');}).join('')+`<button class="btn" style="width:100%;margin-top:12px" data-act="liadd" data-cat="" data-new="1">+ Nueva categoría</button>`;
   }else{
     if(pr.total&&!open.length)h+=`<div class="why" style="margin-bottom:10px">Todo listo.</div>`;
     if(!l.items.length)h+=emptyView('La lista está vacía. Escribí arriba lo primero que se te ocurra.');
@@ -2248,7 +2250,7 @@ function act(a,d,el){
     case 'litcat':{S.sheet.cat=d.cat;const L=$('#layer');L.querySelectorAll('#it-chips .chip').forEach(b=>b.classList.toggle('on',(b.dataset.cat||'')===(d.cat||'')));const n=L.querySelector('#it-cat');if(n)n.value='';break;}
     case 'liadd':S.sheet={type:'liadd',cat:d.cat||'',n:0};drawLayer();break;
     case 'dellicat':{const l=listOf(S.listId),old=S.sheet.cat,n=l.items.filter(i=>(i.cat||'')===old).length;S.sheet={type:'confirm',title:'¿Borrar categoría?',text:`Se borran «${old}» y sus ${n} ${n===1?'ítem':'ítems'}.`,go:'dodellicat',id:old,ok:'Borrar'};drawLayer();break;}
-    case 'dodellicat':{const l=listOf(S.listId);l.items=l.items.filter(i=>(i.cat||'')!==d.id);S.sheet=null;save();render();break;}
+    case 'dodellicat':{const l=listOf(S.listId);l.items=l.items.filter(i=>(i.cat||'')!==d.id);if(l.hid)l.hid=l.hid.filter(c=>c!==d.id);S.sheet=null;save();render();break;}
     case 'saveitem':{const l=listOf(S.listId),i=l.items.find(x=>x.id===d.id),v=$('#it-text').value.trim();if(v)i.text=v;
       i.cat=$('#it-cat').value.trim()||(S.sheet&&S.sheet.cat)||'';const gv=$('#it-g').value.trim();i.g=gv?(Core.parseWeight(gv)||0):0;i.qty=Math.max(1,Math.round(+$('#it-q').value)||1);
       if(gv&&Core.parseWeight(gv)==null)toast('No entendí el peso; usá por ejemplo 350 g o 1,2 kg.');S.sheet=null;save();render();break;}
@@ -2258,11 +2260,13 @@ function act(a,d,el){
     case 'lisettings':S.sheet={type:'listset',id:S.listId};drawLayer();break;
     case 'savelistset':{const l=listOf(S.listId),L=$('#layer');l.name=L.querySelector('#ls-name').value.trim()||l.name;l.projectId=L.querySelector('#ls-pid').value||null;
       const mv=L.querySelector('#ls-max').value.trim();l.maxKg=mv?(Core.parseWeight(/[a-z]/i.test(mv)?mv:mv+' kg')||0)/1000:0;S.sheet=null;save();render();break;}
+    case 'licol':{const l=listOf(S.listId);l.hid=l.hid||[];const k=d.cat||'',x=l.hid.indexOf(k);if(x>=0)l.hid.splice(x,1);else l.hid.push(k);save();render();break;}
+    case 'licolall':{const l=listOf(S.listId),all=Core.listWeight(l).cats.map(c=>c.cat);l.hid=(l.hid||[]).length<all.length?all:[];save();render();break;}
     case 'licat':S.sheet={type:'licat',cat:d.cat};drawLayer();break;
-    case 'savelicat':{const l=listOf(S.listId),old=S.sheet.cat,nv=$('#lc-name').value.trim();l.items.forEach(i=>{if((i.cat||'')===old)i.cat=nv;});S.sheet=null;save();render();break;}
+    case 'savelicat':{const l=listOf(S.listId),old=S.sheet.cat,nv=$('#lc-name').value.trim();l.items.forEach(i=>{if((i.cat||'')===old)i.cat=nv;});if(l.hid)l.hid=l.hid.map(c=>c===old?nv:c);S.sheet=null;save();render();break;}
     case 'rmlicat':{const l=listOf(S.listId),old=S.sheet.cat;l.items.forEach(i=>{if((i.cat||'')===old)i.cat='';});S.sheet=null;save();render();break;}
     case 'clearDone':{const l=listOf(S.listId);l.items=l.items.filter(i=>!i.done);S.sheet=null;save();render();break;}
-    case 'dupelist':{const l=listOf(S.listId),c=Core.newList(db,l.name+' (copia)',l.projectId,'vacia',Date.now());c.items=l.items.map(i=>({id:Core.uid(),text:i.text,done:false,cat:i.cat||'',g:i.g||0,qty:i.qty||1}));c.maxKg=l.maxKg||0;S.sheet=null;S.listId=c.id;save();render();toast('Duplicada, sin tildes.');break;}
+    case 'dupelist':{const l=listOf(S.listId),c=Core.newList(db,l.name+' (copia)',l.projectId,'vacia',Date.now());c.items=l.items.map(i=>({id:Core.uid(),text:i.text,done:false,cat:i.cat||'',g:i.g||0,qty:i.qty||1}));c.maxKg=l.maxKg||0;c.hid=(l.hid||[]).slice();S.sheet=null;S.listId=c.id;save();render();toast('Duplicada, sin tildes.');break;}
     case 'dellist':S.sheet={type:'confirm',title:'¿Eliminar lista?',text:'La lista se borra con todo lo que tiene.',go:'dodellist',id:S.listId,ok:'Eliminar'};drawLayer();break;
     case 'dodellist':db.lists=db.lists.filter(l=>l.id!==d.id);S.listId=null;S.sheet=null;save();render();break;
     case 'shoplist':{
