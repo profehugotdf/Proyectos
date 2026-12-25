@@ -1518,8 +1518,23 @@ function viewCal(all){
       h+=`<button class="sec cap" data-act="calday" data-ms="${ds}" data-dropday="${ds}" style="display:block;width:100%;text-align:left;background:none;border:none;min-height:36px;${ds===todayMs?'color:var(--teal)':''}">${esc(dt.toLocaleDateString('es-AR',{weekday:'long',day:'numeric'}))}${ds===todayMs?' · hoy':''}</button>`+(()=>{const w=Core.loadByDay(db,ds,1)[0];return w.load?`<div class="mut small" style="margin:-4px 4px 6px;${w.over?'color:#B42318;font-weight:700':''}">Mis horas: ${esc(fmtH(w.load))} de ${esc(fmtH(w.cap))}${w.over?' · pasado del tope':''}</div>`:'';})()+dayBlock(ds,its,all,'<div class="mut small" style="margin:0 4px 6px">Libre</div>');
     }
   }
-  return h;
+  return `<div data-swipe="1" style="touch-action:pan-y">${h}</div>`;
 }
+/* deslizar a izquierda o derecha para pasar de mes o de semana */
+(function(){
+  let t0=null;
+  document.addEventListener('touchstart',e=>{
+    const el=e.target.closest&&e.target.closest('[data-swipe]');
+    if(!el||e.touches.length!==1||e.target.closest('[data-tile]')){t0=null;return;}
+    t0={x:e.touches[0].clientX,y:e.touches[0].clientY,t:Date.now()};
+  },{passive:true});
+  document.addEventListener('touchend',e=>{
+    if(!t0)return;const c=e.changedTouches[0],dx=c.clientX-t0.x,dy=c.clientY-t0.y,dt=Date.now()-t0.t;t0=null;
+    if(Math.abs(dx)<60||Math.abs(dx)<1.5*Math.abs(dy)||dt>800)return;
+    act('calnav',{d:dx<0?'1':'-1'});
+  },{passive:true});
+  document.addEventListener('touchcancel',()=>{t0=null;},{passive:true});
+})();
 function viewCalGlobal(){
   return `<div class="hdr"><button class="back" data-act="calback" aria-label="Volver a proyectos">${svg('back',24,2.2)}</button><h1>Calendario</h1></div><div class="mut small" style="padding:0 0 8px">Tareas de todos los proyectos. Las de la Bandeja aparecen si tienen fecha límite.</div>`+viewCal(true);
 }
