@@ -1430,38 +1430,66 @@ function calRow(i,all){
   if(all&&p)meta.push(esc(p.name));
   return `<div class="item ${done?'done':''}" style="min-height:56px">${i.kind==='work'?checkBtn(t):`<span style="width:12px"></span>`}<span style="width:8px;height:8px;border-radius:50%;background:${i.color};flex:none" aria-hidden="true"></span><button class="tx" data-act="edit" data-id="${t.id}"><div class="nm">${esc(t.name)}</div><div class="mut small">${meta.join(' · ')}</div></button></div>`;
 }
-/* tareas sueltas de la Bandeja para arrastrar al calendario del proyecto */
+/* fichas (como en el Rummikub): tareas sueltas y tareas del proyecto que se arrastran entre días */
+function tileHTML(t,o){
+  return `<div data-tile="${t.id}" data-tap="${o.tap}" data-drag="${o.drag?1:0}" role="button" tabindex="0" aria-label="${esc(t.name)}" style="touch-action:${o.drag?'none':'auto'};user-select:none;-webkit-user-select:none;cursor:${o.drag?'grab':'pointer'};background:#FBF3DC;color:#1D2327;border:1px solid #D9CBA0;border-top:6px solid ${o.color};border-radius:10px;box-shadow:0 3px 0 #CDBB86;padding:6px 12px 8px;min-width:84px;max-width:46%;box-sizing:border-box;${o.done?'opacity:.55;':''}${o.sel?'outline:3px solid var(--teal);outline-offset:1px;':''}"><div style="font-weight:800;font-size:15px;line-height:18px;overflow-wrap:anywhere">${o.done?'✓ ':''}${esc(t.name)}</div>${o.sub?`<div style="font-size:12px;line-height:16px;color:#5B6166">${o.sub}</div>`:''}</div>`;
+}
 function looseTray(){
   const loose=db.tasks.filter(t=>!t.projectId&&t.status!=='done'&&!Core.hasChildren(db,t)),sel=S.calPick;
-  if(!loose.length)return `<div class="mut small" style="margin:0 4px 10px">No hay tareas sueltas en la Bandeja para sumar a este proyecto.</div>`;
-  return `<div class="card" style="gap:8px;padding:12px;margin-bottom:10px"><div class="lab">Tareas sueltas (${loose.length})</div>
-  <div class="mut small">${sel?'Ahora tocá el día donde querés ponerla.':'Arrastrá desde ⠿ hasta un día, o tocá la tarea y después el día.'}</div>
-  <div style="display:flex;flex-wrap:wrap;gap:8px;max-height:176px;overflow-y:auto">${loose.map(t=>`<div style="display:flex;align-items:center;border:${sel===t.id?'2px solid var(--teal)':'1px solid var(--line2)'};border-radius:12px;background:${sel===t.id?'var(--tsoft)':'var(--card)'};max-width:100%"><span data-lt="${t.id}" role="img" aria-label="Arrastrar ${esc(t.name)}" style="touch-action:none;width:38px;min-height:44px;display:flex;align-items:center;justify-content:center;font-size:20px;color:var(--mut);cursor:grab;user-select:none">⠿</span><button style="background:none;border:none;text-align:left;padding:6px 12px 6px 0;min-height:44px;font-weight:700;font-size:14px;overflow-wrap:anywhere;color:var(--ink)" data-act="calpick" data-id="${t.id}">${esc(t.name)}${t.durationMin?` <span class="mut small" style="font-weight:400">· ${esc(fmtDur(t.durationMin))}</span>`:''}</button></div>`).join('')}</div>
+  if(!loose.length)return `<div class="mut small" style="margin:0 4px 10px" data-droptray="1">No hay tareas sueltas en la Bandeja para sumar a este proyecto.</div>`;
+  const shown=S.trayAll?loose:loose.slice(0,12);
+  return `<div class="card" data-droptray="1" style="gap:8px;padding:12px;margin-bottom:10px"><div class="lab">Tareas sueltas (${loose.length})</div>
+  <div class="mut small">${sel?'Ahora tocá el día donde querés ponerla.':'Arrastrá las fichas a un día, o tocá una ficha y después el día. Si soltás una ficha del calendario acá, pierde su fecha de inicio.'}</div>
+  <div style="display:flex;flex-wrap:wrap;gap:8px">${shown.map(t=>tileHTML(t,{color:'#5B6166',sub:t.durationMin?esc(fmtDur(t.durationMin)):'',drag:true,tap:'calpick',sel:sel===t.id})).join('')}</div>
+  ${loose.length>12?`<button class="btn sm" data-act="traymore">${S.trayAll?'Ver menos':'Ver todas ('+loose.length+')'}</button>`:''}
   ${sel?`<button class="btn sm" data-act="calpick" data-id="">Cancelar selección</button>`:''}</div>`;
 }
-function placeLoose(id,ds){
+function dayBlock(ds,its,all,emptyHTML){
+  if(all)return its.length?its.map(i=>calRow(i,all)).join(''):emptyHTML;
+  const work=its.filter(i=>i.kind==='work'),rest=its.filter(i=>i.kind!=='work'),hh=ms=>new Date(ms).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'});
+  return `<div data-dropday="${ds}" style="display:flex;flex-wrap:wrap;gap:8px;min-height:64px;padding:8px;border-radius:14px;border:2px dashed var(--line2);margin-bottom:8px">`+
+    (work.length?work.map(i=>tileHTML(i.t,{color:i.color,sub:i.fine?hh(i.es)+(i.ef>i.es?'–'+hh(i.ef):''):esc(fmtDur(i.t.durationMin)),drag:i.t.status!=='done',tap:'edit',done:i.t.status==='done'})).join(''):`<span class="mut small" style="align-self:center;padding:0 6px">Libre. Soltá una ficha acá.</span>`)+
+    `</div>`+rest.map(i=>calRow(i,all)).join('');
+}
+function placeTile(id,target){
   const t=taskOf(id);if(!t||!S.pid)return;
-  const end=ds+86400000;let st=ds+9*3600000;
+  const fd=ms=>new Date(ms).toLocaleDateString('es-AR',{weekday:'short',day:'numeric',month:'short'}),fh=ms=>new Date(ms).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'});
+  if(target==='tray'){
+    if(t.projectId===S.pid&&t.startAt!=null){t.startAt=null;save();render();toast(`«${t.name}» ya no tiene fecha de inicio fija.`);}
+    return;
+  }
+  const ds=+target,end=ds+86400000,wasLoose=!t.projectId;let st=ds+9*3600000;
   dayItems(calItems(false),ds).filter(i=>i.kind==='work'&&i.fine&&i.t.id!==id).forEach(i=>{if(i.ef>st&&i.ef<end-1800000)st=Math.ceil(i.ef/300000)*300000;});
   t.projectId=S.pid;t.parentId=null;t.startAt=st;S.calPick=null;save();render();
-  const fd=ms=>new Date(ms).toLocaleDateString('es-AR',{weekday:'short',day:'numeric',month:'short'}),sc=Core.schedule(db,S.pid).map[id],real=sc?sc.es:st;
-  if(real>=end||real<ds)toast(`«${t.name}» entró al proyecto, pero no puede empezar el ${fd(st)}: queda para el ${fd(real)} porque es cuando arranca el proyecto o termina lo que le precede.`);
-  else toast(`«${t.name}» entró al proyecto: empieza el ${fd(st)} a las ${new Date(st).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})}.`);
+  const sc=Core.schedule(db,S.pid).map[id],real=sc?sc.es:st;
+  if(real>=end||real<ds)toast(`«${t.name}» no puede empezar el ${fd(st)}: queda para el ${fd(real)} porque es cuando arranca el proyecto o termina lo que le precede.`);
+  else toast(`«${t.name}» ${wasLoose?'entró al proyecto y ':''}empieza el ${fd(st)} a las ${fh(st)}.`);
 }
-document.addEventListener('pointerdown',e=>{
-  const hd=e.target.closest&&e.target.closest('[data-lt]');if(!hd||e.button>0)return;
-  const id=hd.dataset.lt,t=taskOf(id);if(!t)return;e.preventDefault();
-  const g=document.createElement('div');g.textContent=t.name;g.style.cssText='position:fixed;z-index:99999;pointer-events:none;background:var(--ink);color:#fff;padding:8px 12px;border-radius:12px;font-weight:700;max-width:70vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transform:translate(-50%,-140%);left:'+e.clientX+'px;top:'+e.clientY+'px';document.body.appendChild(g);
-  let hot=null;
-  const mv=ev=>{g.style.left=ev.clientX+'px';g.style.top=ev.clientY+'px';
-    const el=document.elementFromPoint(ev.clientX,ev.clientY),dz=el&&el.closest?el.closest('[data-dropday]'):null;
-    if(hot&&hot!==dz)hot.style.outline='';hot=dz;if(hot)hot.style.outline='3px solid var(--teal)';
-    if(ev.clientY<90)window.scrollBy(0,-14);else if(ev.clientY>innerHeight-140)window.scrollBy(0,14);};
-  const end=(ev,ok)=>{window.removeEventListener('pointermove',mv);window.removeEventListener('pointerup',up);window.removeEventListener('pointercancel',cn);g.remove();
-    const h=hot;if(h)h.style.outline='';if(ok&&h)placeLoose(id,+h.dataset.dropday);};
-  const up=ev=>end(ev,true),cn=ev=>end(ev,false);
-  window.addEventListener('pointermove',mv);window.addEventListener('pointerup',up);window.addEventListener('pointercancel',cn);
-});
+(function tilesDrag(){
+  document.addEventListener('pointerdown',e=>{
+    const tl=e.target.closest&&e.target.closest('[data-tile]');if(!tl||e.button>0)return;
+    const id=tl.dataset.tile,t=taskOf(id);if(!t)return;
+    const can=tl.dataset.drag==='1',sx=e.clientX,sy=e.clientY;let moved=false,g=null,hot=null;
+    if(can)e.preventDefault();
+    const hl=el=>{if(hot&&hot!==el)hot.style.outline='';hot=el;if(hot)hot.style.outline='3px solid var(--teal)';};
+    const mv=ev=>{
+      if(!moved&&Math.hypot(ev.clientX-sx,ev.clientY-sy)>8){moved=true;if(can){g=tl.cloneNode(true);g.removeAttribute('data-tile');g.style.cssText+=';position:fixed;z-index:99999;pointer-events:none;width:'+tl.offsetWidth+'px;transform:translate(-50%,-60%) rotate(-3deg);box-shadow:0 10px 20px rgba(0,0,0,.35)';document.body.appendChild(g);tl.style.opacity='.35';}}
+      if(!moved||!g)return;
+      g.style.left=ev.clientX+'px';g.style.top=ev.clientY+'px';
+      const el=document.elementFromPoint(ev.clientX,ev.clientY);hl(el&&el.closest?el.closest('[data-dropday],[data-droptray]'):null);
+      if(ev.clientY<90)window.scrollBy(0,-14);else if(ev.clientY>innerHeight-140)window.scrollBy(0,14);
+    };
+    const fin=ok=>{window.removeEventListener('pointermove',mv);window.removeEventListener('pointerup',up);window.removeEventListener('pointercancel',cn);
+      if(g)g.remove();tl.style.opacity='';const h=hot;if(h)h.style.outline='';
+      if(!ok)return;
+      if(!moved){act(tl.dataset.tap,{id});return;}
+      if(h)placeTile(id,h.dataset.droptray?'tray':h.dataset.dropday);
+    };
+    const up=()=>fin(true),cn=()=>fin(false);
+    window.addEventListener('pointermove',mv);window.addEventListener('pointerup',up);window.addEventListener('pointercancel',cn);
+  });
+  document.addEventListener('keydown',e=>{const tl=e.target.closest&&e.target.closest('[data-tile]');if(tl&&(e.key==='Enter'||e.key===' ')){e.preventDefault();act(tl.dataset.tap,{id:tl.dataset.tile});}});
+})();
 function viewCal(all){
   if(S.calDay==null)S.calDay=startOfToday();
   if(!S.calMode&&!all)S.calMode='mes';
@@ -1481,13 +1509,13 @@ function viewCal(all){
     }
     h+='</div>';
     const its=dayItems(items,S.calDay);
-    h+=`<div class="sec cap">${esc(sel.toLocaleDateString('es-AR',{weekday:'long',day:'numeric',month:'long'}))}</div>`+capCard(S.calDay)+(its.length?its.map(i=>calRow(i,all)).join(''):emptyView('Nada este día.'));
+    h+=`<div class="sec cap">${esc(sel.toLocaleDateString('es-AR',{weekday:'long',day:'numeric',month:'long'}))}</div>`+capCard(S.calDay)+dayBlock(S.calDay,its,all,emptyView('Nada este día.'));
   }else{
     const off=(sel.getDay()+6)%7,mon=new Date(sel.getFullYear(),sel.getMonth(),sel.getDate()-off);
     h+=`<div class="big-t" style="font-size:18px;line-height:24px;margin:0 4px 6px">Semana del ${esc(mon.toLocaleDateString('es-AR',{day:'numeric',month:'long'}))}</div>`;
     for(let i=0;i<7;i++){
       const dt=new Date(mon.getFullYear(),mon.getMonth(),mon.getDate()+i),ds=dayStart(dt.getFullYear(),dt.getMonth(),dt.getDate()),its=dayItems(items,ds);
-      h+=`<button class="sec cap" data-act="calday" data-ms="${ds}" data-dropday="${ds}" style="display:block;width:100%;text-align:left;background:none;border:none;min-height:36px;${ds===todayMs?'color:var(--teal)':''}">${esc(dt.toLocaleDateString('es-AR',{weekday:'long',day:'numeric'}))}${ds===todayMs?' · hoy':''}</button>`+(()=>{const w=Core.loadByDay(db,ds,1)[0];return w.load?`<div class="mut small" style="margin:-4px 4px 6px;${w.over?'color:#B42318;font-weight:700':''}">Mis horas: ${esc(fmtH(w.load))} de ${esc(fmtH(w.cap))}${w.over?' · pasado del tope':''}</div>`:'';})()+(its.length?its.map(x=>calRow(x,all)).join(''):'<div class="mut small" style="margin:0 4px 6px">Libre</div>');
+      h+=`<button class="sec cap" data-act="calday" data-ms="${ds}" data-dropday="${ds}" style="display:block;width:100%;text-align:left;background:none;border:none;min-height:36px;${ds===todayMs?'color:var(--teal)':''}">${esc(dt.toLocaleDateString('es-AR',{weekday:'long',day:'numeric'}))}${ds===todayMs?' · hoy':''}</button>`+(()=>{const w=Core.loadByDay(db,ds,1)[0];return w.load?`<div class="mut small" style="margin:-4px 4px 6px;${w.over?'color:#B42318;font-weight:700':''}">Mis horas: ${esc(fmtH(w.load))} de ${esc(fmtH(w.cap))}${w.over?' · pasado del tope':''}</div>`:'';})()+dayBlock(ds,its,all,'<div class="mut small" style="margin:0 4px 6px">Libre</div>');
     }
   }
   return h;
@@ -2404,7 +2432,8 @@ function act(a,d,el){
     case 'calall':S.calAll=true;S.tab='proyectos';S.pid=null;render();window.scrollTo(0,0);break;
     case 'calback':S.calAll=false;render();break;
     case 'calmode':S.calMode=d.m;render();break;
-    case 'calday':if(S.calPick&&S.pid){placeLoose(S.calPick,+d.ms);break;}S.calDay=+d.ms;render();break;
+    case 'calday':if(S.calPick&&S.pid){placeTile(S.calPick,d.ms);break;}S.calDay=+d.ms;render();break;
+    case 'traymore':S.trayAll=!S.trayAll;render();break;
     case 'calpick':S.calPick=d.id&&S.calPick!==d.id?d.id:null;render();break;
     case 'calnav':{const n=+d.d,c=new Date(S.calDay==null?startOfToday():S.calDay);
       if(n===0){S.calDay=startOfToday();}
