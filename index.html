@@ -1430,11 +1430,45 @@ function calRow(i,all){
   if(all&&p)meta.push(esc(p.name));
   return `<div class="item ${done?'done':''}" style="min-height:56px">${i.kind==='work'?checkBtn(t):`<span style="width:12px"></span>`}<span style="width:8px;height:8px;border-radius:50%;background:${i.color};flex:none" aria-hidden="true"></span><button class="tx" data-act="edit" data-id="${t.id}"><div class="nm">${esc(t.name)}</div><div class="mut small">${meta.join(' · ')}</div></button></div>`;
 }
+/* tareas sueltas de la Bandeja para arrastrar al calendario del proyecto */
+function looseTray(){
+  const loose=db.tasks.filter(t=>!t.projectId&&t.status!=='done'&&!Core.hasChildren(db,t)),sel=S.calPick;
+  if(!loose.length)return `<div class="mut small" style="margin:0 4px 10px">No hay tareas sueltas en la Bandeja para sumar a este proyecto.</div>`;
+  return `<div class="card" style="gap:8px;padding:12px;margin-bottom:10px"><div class="lab">Tareas sueltas (${loose.length})</div>
+  <div class="mut small">${sel?'Ahora tocá el día donde querés ponerla.':'Arrastrá desde ⠿ hasta un día, o tocá la tarea y después el día.'}</div>
+  <div style="display:flex;flex-wrap:wrap;gap:8px;max-height:176px;overflow-y:auto">${loose.map(t=>`<div style="display:flex;align-items:center;border:${sel===t.id?'2px solid var(--teal)':'1px solid var(--line2)'};border-radius:12px;background:${sel===t.id?'var(--tsoft)':'var(--card)'};max-width:100%"><span data-lt="${t.id}" role="img" aria-label="Arrastrar ${esc(t.name)}" style="touch-action:none;width:38px;min-height:44px;display:flex;align-items:center;justify-content:center;font-size:20px;color:var(--mut);cursor:grab;user-select:none">⠿</span><button style="background:none;border:none;text-align:left;padding:6px 12px 6px 0;min-height:44px;font-weight:700;font-size:14px;overflow-wrap:anywhere;color:var(--ink)" data-act="calpick" data-id="${t.id}">${esc(t.name)}${t.durationMin?` <span class="mut small" style="font-weight:400">· ${esc(fmtDur(t.durationMin))}</span>`:''}</button></div>`).join('')}</div>
+  ${sel?`<button class="btn sm" data-act="calpick" data-id="">Cancelar selección</button>`:''}</div>`;
+}
+function placeLoose(id,ds){
+  const t=taskOf(id);if(!t||!S.pid)return;
+  const end=ds+86400000;let st=ds+9*3600000;
+  dayItems(calItems(false),ds).filter(i=>i.kind==='work'&&i.fine&&i.t.id!==id).forEach(i=>{if(i.ef>st&&i.ef<end-1800000)st=Math.ceil(i.ef/300000)*300000;});
+  t.projectId=S.pid;t.parentId=null;t.startAt=st;S.calPick=null;save();render();
+  const fd=ms=>new Date(ms).toLocaleDateString('es-AR',{weekday:'short',day:'numeric',month:'short'}),sc=Core.schedule(db,S.pid).map[id],real=sc?sc.es:st;
+  if(real>=end||real<ds)toast(`«${t.name}» entró al proyecto, pero no puede empezar el ${fd(st)}: queda para el ${fd(real)} porque es cuando arranca el proyecto o termina lo que le precede.`);
+  else toast(`«${t.name}» entró al proyecto: empieza el ${fd(st)} a las ${new Date(st).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})}.`);
+}
+document.addEventListener('pointerdown',e=>{
+  const hd=e.target.closest&&e.target.closest('[data-lt]');if(!hd||e.button>0)return;
+  const id=hd.dataset.lt,t=taskOf(id);if(!t)return;e.preventDefault();
+  const g=document.createElement('div');g.textContent=t.name;g.style.cssText='position:fixed;z-index:99999;pointer-events:none;background:var(--ink);color:#fff;padding:8px 12px;border-radius:12px;font-weight:700;max-width:70vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transform:translate(-50%,-140%);left:'+e.clientX+'px;top:'+e.clientY+'px';document.body.appendChild(g);
+  let hot=null;
+  const mv=ev=>{g.style.left=ev.clientX+'px';g.style.top=ev.clientY+'px';
+    const el=document.elementFromPoint(ev.clientX,ev.clientY),dz=el&&el.closest?el.closest('[data-dropday]'):null;
+    if(hot&&hot!==dz)hot.style.outline='';hot=dz;if(hot)hot.style.outline='3px solid var(--teal)';
+    if(ev.clientY<90)window.scrollBy(0,-14);else if(ev.clientY>innerHeight-140)window.scrollBy(0,14);};
+  const end=(ev,ok)=>{window.removeEventListener('pointermove',mv);window.removeEventListener('pointerup',up);window.removeEventListener('pointercancel',cn);g.remove();
+    const h=hot;if(h)h.style.outline='';if(ok&&h)placeLoose(id,+h.dataset.dropday);};
+  const up=ev=>end(ev,true),cn=ev=>end(ev,false);
+  window.addEventListener('pointermove',mv);window.addEventListener('pointerup',up);window.addEventListener('pointercancel',cn);
+});
 function viewCal(all){
   if(S.calDay==null)S.calDay=startOfToday();
+  if(!S.calMode&&!all)S.calMode='mes';
   const items=calItems(all),sel=new Date(S.calDay),todayMs=startOfToday();
   const nav=(mode)=>`<div class="rw" style="margin-bottom:8px"><button class="btn sm" data-act="calnav" data-d="-1" aria-label="Anterior">‹</button><button class="btn sm" data-act="calnav" data-d="0">Hoy</button><button class="btn sm" data-act="calnav" data-d="1" aria-label="Siguiente">›</button></div>`;
   let h=`<div class="chips" style="padding-bottom:4px"><button class="chip ${S.calMode==='mes'?'on':''}" data-act="calmode" data-m="mes">Mes</button><button class="chip ${S.calMode==='semana'?'on':''}" data-act="calmode" data-m="semana">Semana</button>${all?'':`<button class="chip" data-act="calall">Todos los proyectos</button>`}</div>`+nav();
+  if(!all)h+=looseTray();
   if(S.calMode==='mes'){
     const y=sel.getFullYear(),m=sel.getMonth(),first=new Date(y,m,1),off=(first.getDay()+6)%7;
     h+=`<div class="big-t cap" style="font-size:20px;line-height:26px;margin:0 4px 8px">${esc(first.toLocaleDateString('es-AR',{month:'long',year:'numeric'}))}</div><div style="display:grid;grid-template-columns:repeat(7,1fr);gap:2px;text-align:center" role="grid">`;
@@ -1443,7 +1477,7 @@ function viewCal(all){
     for(let i=0;i<42;i++){
       const dt=new Date(y,m,1-off+i),ds=dayStart(dt.getFullYear(),dt.getMonth(),dt.getDate()),its=dayItems(items,ds),ov=LD.get(ds)&&LD.get(ds).over;
       const cols=[...new Set(its.map(x=>x.color))].slice(0,3),isT=ds===todayMs,isS=ds===S.calDay,inM=dt.getMonth()===m;
-      h+=`<button data-act="calday" data-ms="${ds}" aria-label="${esc(dt.toLocaleDateString('es-AR',{weekday:'long',day:'numeric',month:'long'}))}${its.length?', '+its.length+' tareas':''}" style="min-height:52px;border-radius:10px;border:${isS?'2px solid var(--ink)':'1px solid var(--line)'};background:${inM?'#fff':'transparent'};opacity:${inM?1:.5};display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:2px"><span style="font-size:14px;line-height:18px;${isT?'background:var(--teal);color:#fff;border-radius:999px;min-width:24px;':'min-width:24px;'}font-weight:${isT?700:400}">${dt.getDate()}</span><span style="display:flex;gap:3px;height:8px">${cols.map(c=>`<i style="width:7px;height:7px;border-radius:50%;background:${c}"></i>`).join('')}${its.length>3?`<b style="font-size:10px;line-height:8px">+</b>`:''}${ov?`<i title="Pasado del tope" style="width:7px;height:7px;border-radius:2px;background:#B42318"></i>`:''}</span></button>`;
+      h+=`<button data-act="calday" data-ms="${ds}" data-dropday="${ds}" aria-label="${esc(dt.toLocaleDateString('es-AR',{weekday:'long',day:'numeric',month:'long'}))}${its.length?', '+its.length+' tareas':''}" style="min-height:52px;border-radius:10px;border:${isS?'2px solid var(--ink)':'1px solid var(--line)'};background:${inM?'#fff':'transparent'};opacity:${inM?1:.5};display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:2px"><span style="font-size:14px;line-height:18px;${isT?'background:var(--teal);color:#fff;border-radius:999px;min-width:24px;':'min-width:24px;'}font-weight:${isT?700:400}">${dt.getDate()}</span><span style="display:flex;gap:3px;height:8px">${cols.map(c=>`<i style="width:7px;height:7px;border-radius:50%;background:${c}"></i>`).join('')}${its.length>3?`<b style="font-size:10px;line-height:8px">+</b>`:''}${ov?`<i title="Pasado del tope" style="width:7px;height:7px;border-radius:2px;background:#B42318"></i>`:''}</span></button>`;
     }
     h+='</div>';
     const its=dayItems(items,S.calDay);
@@ -1453,7 +1487,7 @@ function viewCal(all){
     h+=`<div class="big-t" style="font-size:18px;line-height:24px;margin:0 4px 6px">Semana del ${esc(mon.toLocaleDateString('es-AR',{day:'numeric',month:'long'}))}</div>`;
     for(let i=0;i<7;i++){
       const dt=new Date(mon.getFullYear(),mon.getMonth(),mon.getDate()+i),ds=dayStart(dt.getFullYear(),dt.getMonth(),dt.getDate()),its=dayItems(items,ds);
-      h+=`<div class="sec cap" style="${ds===todayMs?'color:var(--teal)':''}">${esc(dt.toLocaleDateString('es-AR',{weekday:'long',day:'numeric'}))}${ds===todayMs?' · hoy':''}</div>`+(()=>{const w=Core.loadByDay(db,ds,1)[0];return w.load?`<div class="mut small" style="margin:-4px 4px 6px;${w.over?'color:#B42318;font-weight:700':''}">Mis horas: ${esc(fmtH(w.load))} de ${esc(fmtH(w.cap))}${w.over?' · pasado del tope':''}</div>`:'';})()+(its.length?its.map(x=>calRow(x,all)).join(''):'<div class="mut small" style="margin:0 4px 6px">Libre</div>');
+      h+=`<button class="sec cap" data-act="calday" data-ms="${ds}" data-dropday="${ds}" style="display:block;width:100%;text-align:left;background:none;border:none;min-height:36px;${ds===todayMs?'color:var(--teal)':''}">${esc(dt.toLocaleDateString('es-AR',{weekday:'long',day:'numeric'}))}${ds===todayMs?' · hoy':''}</button>`+(()=>{const w=Core.loadByDay(db,ds,1)[0];return w.load?`<div class="mut small" style="margin:-4px 4px 6px;${w.over?'color:#B42318;font-weight:700':''}">Mis horas: ${esc(fmtH(w.load))} de ${esc(fmtH(w.cap))}${w.over?' · pasado del tope':''}</div>`:'';})()+(its.length?its.map(x=>calRow(x,all)).join(''):'<div class="mut small" style="margin:0 4px 6px">Libre</div>');
     }
   }
   return h;
@@ -2234,9 +2268,9 @@ function act(a,d,el){
       const start=parseDT(L.querySelector('#np-date').value,L.querySelector('#np-time').value)||Core.defaultStart();
       const p=Core.makeProject(db,key,name,start,Date.now());if(key==='ironman'){const ev=Core.ecoEventos(ecoRead,todayISO())[0],dt=db.tasks.find(t=>t.projectId===p.id&&/d[ií]a de la carrera/i.test(t.name));if(ev&&dt){const tg=parseDT(ev.fecha,'07:00');if(tg){Core.anchorProject(db,p.id,dt.id,tg);p.name=name||ev.nombre;toast('Armé el proyecto hacia «'+ev.nombre+'» ('+ev.fecha.split('-').reverse().join('/')+').');}}['ironman_semana','ironman_natacion','ironman_t1','ironman_t2'].forEach(k=>Core.newList(db,Core.LIST_TEMPLATES[k].label.replace('Ironman: ',''),p.id,k,Date.now()));}S.pid=p.id;S.sheet=null;S.tab='proyectos';save();render();break;
     }
-    case 'openproj':S.pv=null;S.pid=d.id;S.view='lista';S.listId=null;S.calDay=null;render();window.scrollTo(0,0);break;
+    case 'openproj':S.calPick=null;S.pv=null;S.pid=d.id;S.view='lista';S.listId=null;S.calDay=null;render();window.scrollTo(0,0);break;
     case 'backproj':S.pv=null;S.pid=null;S.view='lista';S.listId=null;render();break;
-    case 'view':S.view=d.v;S.link={on:false,from:null};render();break;
+    case 'view':S.calPick=null;S.view=d.v;S.link={on:false,from:null};render();break;
     case 'pzoom':{const vp=$('#pertvp');if(d.k==='fit')pertFit();else if(d.k==='reset')pertReset();else if(vp){const r=vp.getBoundingClientRect();pertZoomAt(r.left+r.width/2,r.top+r.height/2,d.k==='in'?1.3:1/1.3);}break;}
     case 'saveretro':{const p=projOf(d.id),L=$('#app');p.retro={bien:L.querySelector('#rt-bien').value.trim(),mejorar:L.querySelector('#rt-mejorar').value.trim(),prox:L.querySelector('#rt-prox').value.trim()};save();toast('Notas guardadas.');break;}
     case 'copyretro':{const p=projOf(d.id),L=$('#app');if(L.querySelector('#rt-bien'))p.retro={bien:L.querySelector('#rt-bien').value.trim(),mejorar:L.querySelector('#rt-mejorar').value.trim(),prox:L.querySelector('#rt-prox').value.trim()};save();const tx=retroText(d.id);try{navigator.clipboard.writeText(tx).then(()=>toast('Informe copiado.'),()=>toast('No pude copiar.'));}catch(e){toast('No pude copiar.');}break;}
@@ -2370,7 +2404,8 @@ function act(a,d,el){
     case 'calall':S.calAll=true;S.tab='proyectos';S.pid=null;render();window.scrollTo(0,0);break;
     case 'calback':S.calAll=false;render();break;
     case 'calmode':S.calMode=d.m;render();break;
-    case 'calday':S.calDay=+d.ms;render();break;
+    case 'calday':if(S.calPick&&S.pid){placeLoose(S.calPick,+d.ms);break;}S.calDay=+d.ms;render();break;
+    case 'calpick':S.calPick=d.id&&S.calPick!==d.id?d.id:null;render();break;
     case 'calnav':{const n=+d.d,c=new Date(S.calDay==null?startOfToday():S.calDay);
       if(n===0){S.calDay=startOfToday();}
       else if(S.calMode==='mes'){S.calDay=new Date(c.getFullYear(),c.getMonth()+n,1).getTime();}
