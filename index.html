@@ -84,6 +84,8 @@ button{cursor:pointer}
 .hdr h1{margin:0;font-size:24px;line-height:30px;flex:1;overflow-wrap:anywhere}
 .back{width:44px;height:44px;border:none;background:none;display:flex;align-items:center;justify-content:center;flex:none;margin-left:-10px}
 .grp{display:flex;align-items:center;gap:8px;min-height:44px;margin:10px 0 6px;font-weight:700;background:none;border:none;width:100%;text-align:left;padding:0 4px}
+.need{display:flex;align-items:center;gap:10px;min-height:44px;width:100%;background:none;border:none;border-top:1px solid var(--line);padding:6px 2px;text-align:left;font-size:15px}
+.need .pill{min-width:28px;text-align:center}
 .warn{background:#FFF4E5;border:1px solid #E8C48A;border-radius:12px;padding:10px 12px;font-size:14px;color:#5A3510}
 .check-svg path{stroke-dasharray:40;stroke-dashoffset:40;animation:dr .6s .15s ease-out forwards}
 @keyframes dr{to{stroke-dashoffset:0}}
@@ -170,6 +172,7 @@ function rank(db,now){
   const byId=new Map(db.tasks.map(t=>[t.id,t])),sched={},out=[];
   for(const t of db.tasks){
     if(t.status==='done'||hasChildren(db,t))continue;
+    if(t.wait)continue;
     if(t.startAt!=null&&t.startAt>(()=>{const e=new Date(now);e.setHours(23,59,59,999);return e.getTime();})())continue;
     if(!(t.preds||[]).every(p=>{const x=byId.get(p.id);return !x||x.status==='done';}))continue;
     let sc=0,crit=false;
@@ -207,8 +210,8 @@ function progressOf(tasks){
   return {pct:w?Math.round(d/w*100):0,remainingMin:Math.round(rem),total:tasks.length,done:tasks.filter(t=>t.status==='done').length};
 }
 const projectProgress=(db,pid)=>progressOf(db.tasks.filter(t=>t.projectId===pid&&!hasChildren(db,t)));
-function complete(db,id,now){const t=db.tasks.find(x=>x.id===id);if(!t)return;t.status='done';t.percent=100;t.doneAt=now||Date.now();}
-function reopen(db,id){const t=db.tasks.find(x=>x.id===id);if(!t)return;t.status='todo';t.percent=0;t.doneAt=null;}
+function complete(db,id,now){const t=db.tasks.find(x=>x.id===id);if(!t)return;t.status='done';t.percent=100;t.doneAt=now||Date.now();t.touchedAt=t.doneAt;}
+function reopen(db,id,now){const t=db.tasks.find(x=>x.id===id);if(!t)return;t.status='todo';t.percent=0;t.doneAt=null;t.touchedAt=now||Date.now();}
 function deleteTask(db,id){
   const gone=new Set([id]);(function go(i){kids(db,i).forEach(k=>{gone.add(k.id);go(k.id);});})(id);
   db.tasks=db.tasks.filter(t=>!gone.has(t.id));
@@ -853,9 +856,72 @@ function removeResource(db,pid,rid){
   p.resources=(p.resources||[]).filter(r=>r.id!==rid);
   db.tasks.forEach(t=>{if(t.projectId===pid&&t.assign)t.assign=t.assign.filter(a=>a.rid!==rid);});
 }
+// ---- Seguimiento (esperas, qué me necesita, trabadas, revisión semanal): puro, sin DOM ----
+const isWaiting=t=>!!(t&&t.wait&&t.status!=='done');
+const touchedOf=t=>Math.max(t.touchedAt||0,t.createdAt||0,t.doneAt||0);
+const endOfDay=ms=>{const e=new Date(ms);e.setHours(23,59,59,999);return e.getTime();};
+const startOfDay=ms=>{const s=new Date(ms);s.setHours(0,0,0,0);return s.getTime();};
+function openLeaves(db){return db.tasks.filter(t=>t.status!=='done'&&!hasChildren(db,t));}
+function staleTasks(db,now,days){
+  now=now||Date.now();days=days||14;const lim=now-days*DAY,byId=new Map(db.tasks.map(t=>[t.id,t])),sched={};
+  return openLeaves(db).filter(t=>{
+    if(isWaiting(t)||touchedOf(t)>lim)return false;
+    if(t.startAt!=null&&t.startAt>now)return false;
+    if(!(t.preds||[]).every(p=>{const x=byId.get(p.id);return !x||x.status==='done';}))return false;
+    if(t.projectId&&db.projects.some(p=>p.id===t.projectId)){
+      if(!sched[t.projectId])sched[t.projectId]=schedule(db,t.projectId);
+      const s=sched[t.projectId].map[t.id];if(s&&s.es>now)return false;
+    }
+    return true;
+  }).sort((a,b)=>touchedOf(a)-touchedOf(b));
+}
+function needs(db,now){
+  now=now||Date.now();const s0=startOfDay(now),e0=endOfDay(now),open=openLeaves(db);
+  const overdue=open.filter(t=>t.due&&t.due<s0).sort((a,b)=>a.due-b.due);
+  const today=open.filter(t=>t.due&&t.due>=s0&&t.due<=e0);
+  const waits=open.filter(isWaiting).sort((a,b)=>(a.wait.follow||Infinity)-(b.wait.follow||Infinity));
+  const chase=waits.filter(t=>t.wait.follow&&t.wait.follow<=e0);
+  const waiting=waits.filter(t=>!chase.includes(t));
+  const stale=staleTasks(db,now,14);
+  const inbox=open.filter(t=>!t.projectId).length;
+  const rv=(db.meta&&db.meta.review)||{};
+  const reviewDue=!rv.last||now-rv.last>=7*DAY;
+  return {overdue,today,chase,waiting,stale,inbox,reviewDue,lastReview:rv.last||null,count:overdue.length+today.length+chase.length};
+}
+function nextStep(db,pid,now,ranked){
+  now=now||Date.now();const r=ranked||rank(db,now);
+  const top=r.find(x=>x.task.projectId===pid);
+  if(top)return {kind:'task',task:top.task};
+  const open=db.tasks.filter(t=>t.projectId===pid&&t.status!=='done'&&!hasChildren(db,t));
+  if(!open.length)return {kind:'done'};
+  const w=open.filter(isWaiting);
+  if(w.length)return {kind:'wait',tasks:w};
+  const later=open.filter(t=>t.startAt!=null&&t.startAt>now).sort((a,b)=>a.startAt-b.startAt);
+  if(later.length)return {kind:'later',task:later[0]};
+  return {kind:'none'};
+}
+function weekAhead(db,now,days){
+  now=now||Date.now();const s0=startOfDay(now),lim=endOfDay(now+(days||7)*DAY);
+  return openLeaves(db).map(t=>{
+    const w=isWaiting(t)&&t.wait.follow?t.wait.follow:null;
+    const at=[t.due,t.startAt&&t.startAt>=s0?t.startAt:null,w].filter(x=>x!=null&&x>=s0&&x<=lim).sort((a,b)=>a-b)[0];
+    return at==null?null:{task:t,at,kind:at===t.due?'due':at===w?'chase':'start'};
+  }).filter(Boolean).sort((a,b)=>a.at-b.at);
+}
+function addLog(t,text,now,kind){
+  text=String(text||'').trim();if(!text)return false;now=now||Date.now();
+  t.log=(t.log||[]).concat([{at:now,text,kind:kind||'nota'}]);t.touchedAt=now;return true;
+}
+function setWait(t,who,what,follow,now){
+  now=now||Date.now();who=String(who||'').trim();what=String(what||'').trim();
+  const was=t.wait;t.wait={who,what,since:was&&was.since||now,follow:follow||null,n:was?(was.n||0):0};
+  if(!was)addLog(t,'Esperando a '+who+(what?': '+what:''),now,'espera');else t.touchedAt=now;
+}
+function chaseAgain(t,follow,now){now=now||Date.now();if(!t.wait)return;t.wait.follow=follow;t.wait.n=(t.wait.n||0)+1;addLog(t,'Volví a preguntarle a '+t.wait.who,now,'espera');}
+function clearWait(t,text,now){now=now||Date.now();if(!t.wait)return;const w=t.wait;t.wait=null;addLog(t,text||(w.who+' respondió'),now,'espera');}
 const money=(v,cur)=>{try{return new Intl.NumberFormat('es-AR',{style:'currency',currency:cur||'ARS',maximumFractionDigits:v%1?2:0}).format(v);}catch(e){return (cur||'')+' '+Math.round(v);}};
 
-return {estBias,gEvents,gTasks,parseICS,retro,lotMult,applyLot,WIZ_KINDS,wizRows,wizStepsRows,anchorFinish,wizBuild,ecoEventos,ecoCiclo,ecoDuracionMin,ecoBloques,ecoAplicarBloques,anchorProject,ECO_DISC,LIST_TEMPLATES,newList,listProgress,parseWeight,fmtW,parseItemText,listWeight,ahpPairs,ahpMatrix,ahpPriority,ahpWorst,ahpSolve,ahpSteps,ahpGet,ahpSet,ahpMatrixDone,ahpMatrixCR,availOf,dateKey,dayWindow,blocksOn,freeMin,capOf,capacityMin,meTasks,meItems,loadByDay,suggestDay,blockConflicts,hm,UNITS,STD_EXTRA,ulab,unitsLike,toResUnit,convert,newResource,resKind,assignQty,taskCost,projectCosts,stockInfo,overlaps,removeResource,money,uid,newDB,parseISODur,hasChildren,kids,leafDesc,dependents,schedule,looseEnds,rank,pickOthers,progressOf,projectProgress,complete,reopen,deleteTask,splitTask,sinVerbo,isQuick,TEMPLATES,defaultStart,makeProject,parseMSProject,buildImport,cleanName};
+return {estBias,gEvents,gTasks,parseICS,retro,lotMult,applyLot,WIZ_KINDS,wizRows,wizStepsRows,anchorFinish,wizBuild,ecoEventos,ecoCiclo,ecoDuracionMin,ecoBloques,ecoAplicarBloques,anchorProject,ECO_DISC,LIST_TEMPLATES,newList,listProgress,parseWeight,fmtW,parseItemText,listWeight,ahpPairs,ahpMatrix,ahpPriority,ahpWorst,ahpSolve,ahpSteps,ahpGet,ahpSet,ahpMatrixDone,ahpMatrixCR,availOf,dateKey,dayWindow,blocksOn,freeMin,capOf,capacityMin,meTasks,meItems,loadByDay,suggestDay,blockConflicts,hm,UNITS,STD_EXTRA,ulab,unitsLike,toResUnit,convert,newResource,resKind,assignQty,taskCost,projectCosts,stockInfo,overlaps,removeResource,isWaiting,touchedOf,staleTasks,needs,nextStep,weekAhead,addLog,setWait,chaseAgain,clearWait,money,uid,newDB,parseISODur,hasChildren,kids,leafDesc,dependents,schedule,looseEnds,rank,pickOthers,progressOf,projectProgress,complete,reopen,deleteTask,splitTask,sinVerbo,isQuick,TEMPLATES,defaultStart,makeProject,parseMSProject,buildImport,cleanName};
 })();
 </script>
 
@@ -1087,18 +1153,20 @@ function viewHoyFoco(){
   const n=doneToday();
   let h=`<header class="hd"><div class="mut small" style="font-size:14px">${esc(fecha)}</div><h1>Hoy</h1>`;
   if(!r.length){
-    h+=`<p class="mut">Nada pendiente por ahora.</p></header><div class="empty"><div class="big-t">Cabeza despejada</div><p class="mut" style="margin:0">Anotá lo que tengas dando vueltas con el botón + o traé tus proyectos de MS Project.</p><button class="btn pri" data-act="newproj">Armar un proyecto</button><button class="btn" data-act="goimport">Importar de MS Project</button></div>`;
+    const nw=db.tasks.filter(Core.isWaiting).length;
+    h+=`<p class="mut">${nw?'Lo que queda está esperando a otros.':'Nada pendiente por ahora.'}</p></header>${needsPanel()}<div class="empty"><div class="big-t">Cabeza despejada</div><p class="mut" style="margin:0">Anotá lo que tengas dando vueltas con el botón + o traé tus proyectos de MS Project.</p><button class="btn pri" data-act="newproj">Armar un proyecto</button><button class="btn" data-act="goimport">Importar de MS Project</button></div>`;
     if(n)h+=`<p class="mut" style="text-align:center">Hoy cerraste ${n} ${n===1?'cosa':'cosas'}.</p>`;
     return h;
   }
-  h+=`<p class="mut">${r.length>=3?'Tres cosas, no más. Empezá por la primera.':'Esto es lo de hoy. Empezá por la primera.'}</p></header>`;
+  h+=`<p class="mut">${r.length>=3?'Tres cosas, no más. Empezá por la primera.':'Esto es lo de hoy. Empezá por la primera.'}</p></header>`+needsPanel();
   const main=r[S.offset%r.length],rest=r.filter(x=>x!==main),others=Core.pickOthers(rest);
   const t=main.task,fm=focusMin(t);
   h+=`<section class="card" aria-label="Tarea principal"><div class="lab">${main.doing?'En curso':'Ahora'}</div>
-  <div><div class="big-t">${esc(t.name)}</div><div class="mut" style="margin-top:4px">${subLine(t)}</div></div>
+  <div><div class="big-t">${esc(t.name)}</div><div class="mut" style="margin-top:4px">${subLine(t)}</div>${logLine(t)}</div>
   <div class="why">${esc(whyText(main))}</div>${hoyHints(t,fm)}
   <button class="btn pri blk" data-act="start" data-id="${t.id}">${svg('play',20,0)}<span>Empezar · ${fm} min</span></button>
-  <div class="rw"><button class="btn" data-act="other" ${r.length>1?'':'disabled'}>Otra tarea</button><button class="btn" data-act="splitopen" data-id="${t.id}">Partir en pasos</button></div></section>`;
+  <div class="rw"><button class="btn" data-act="other" ${r.length>1?'':'disabled'}>Otra tarea</button><button class="btn" data-act="splitopen" data-id="${t.id}">Partir en pasos</button></div>
+  <div class="rw"><button class="btn sm" data-act="waitopen" data-id="${t.id}">Estoy esperando…</button><button class="btn sm" data-act="noteopen" data-id="${t.id}">Anotar novedad</button></div></section>`;
   if(others.length){
     h+='<div class="sec">Después</div>';
     others.forEach(o=>{h+=`<div class="item">${checkBtn(o.task)}<button class="tx" data-act="edit" data-id="${o.task.id}"><div class="nm">${esc(o.task.name)}</div><div class="mut small">${subLine(o.task)}</div></button>${pillFor(o)}</div>`;});
@@ -1111,6 +1179,125 @@ function viewHoyFoco(){
   return h;
 }
 
+/* ---------- Seguimiento: qué me necesita, esperas, novedades, revisión semanal ---------- */
+const fmtDay=ms=>new Date(ms).toLocaleDateString('es-AR',{day:'numeric',month:'short'}).replace('.','');
+function relDay(ms){const n=dayDiff(ms);return n===0?'hoy':n===1?'mañana':n===-1?'ayer':n>1?'en '+n+' días':'hace '+(-n)+' días';}
+function touch(t){if(t)t.touchedAt=Date.now();}
+let staleIds=new Set();
+function lastLog(t){const l=t.log||[];return l.length?l[l.length-1]:null;}
+function logLine(t){const x=lastLog(t);return x?`<div class="small" style="margin-top:2px">${esc(fmtDay(x.at))}: ${esc(x.text)}</div>`:'';}
+function waitText(t){const w=t.wait;return 'Esperás a '+w.who+(w.what?' ('+w.what+')':'')+' desde el '+fmtDay(w.since)+(w.follow?' · volver a preguntar '+relDay(w.follow):'');}
+function waitPill(t){
+  if(!Core.isWaiting(t))return '';const w=t.wait,late=w.follow&&dayDiff(w.follow)<=0;
+  return `<span class="pill ${late?'r':'o'}">${late?'reclamar a':'espera a'} ${esc(w.who.length>18?w.who.slice(0,17)+'…':w.who)}</span>`;
+}
+function stalePill(t){return staleIds.has(t.id)?`<span class="pill y">quieta desde ${esc(fmtDay(Core.touchedOf(t)))}</span>`:'';}
+function people(){const s=new Set();db.tasks.forEach(t=>{if(t.resp)s.add(t.resp.trim());if(t.wait&&t.wait.who)s.add(t.wait.who.trim());});return [...s].filter(Boolean).sort((a,b)=>a.localeCompare(b,'es'));}
+function needsPanel(){
+  const n=Core.needs(db,Date.now()),rows=[];
+  const row=(cls,txt,sec)=>rows.push(`<button class="need" data-act="needsopen" data-sec="${sec}"><span class="pill ${cls}">${txt.split('|')[0]}</span><span style="flex:1">${esc(txt.split('|')[1])}</span><span aria-hidden="true">›</span></button>`);
+  if(n.overdue.length)row('r',n.overdue.length+'|'+(n.overdue.length===1?'vencida: '+n.overdue[0].name:'vencidas'),'overdue');
+  if(n.today.length)row('o',n.today.length+'|'+(n.today.length===1?'vence hoy: '+n.today[0].name:'vencen hoy'),'today');
+  if(n.chase.length)row('r',n.chase.length+'|'+(n.chase.length===1?'para reclamar: '+n.chase[0].wait.who:'esperas para reclamar hoy'),'chase');
+  if(n.waiting.length)row('',n.waiting.length+'|'+(n.waiting.length===1?'esperando a '+n.waiting[0].wait.who:'cosas esperando a otros'),'waiting');
+  if(n.stale.length)row('y',n.stale.length+'|'+(n.stale.length===1?'quieta hace más de 2 semanas':'quietas hace más de 2 semanas'),'stale');
+  let h=`<section class="card needs" aria-label="Qué te necesita" style="gap:6px;padding:14px 16px"><div class="lab">${n.count?'Qué te necesita hoy':'Qué te necesita'}</div>`;
+  if(!rows.length)h+=`<div class="mut small">Nada vencido ni para reclamar. Seguí con lo de abajo.</div>`;
+  h+=rows.join('');
+  if(n.reviewDue)h+=`<button class="btn sm" data-act="revstart" style="margin-top:4px">${n.lastReview?'Toca la revisión semanal (la última fue el '+esc(fmtDay(n.lastReview))+')':'Hacer la primera revisión semanal'}</button>`;
+  return h+'</section>';
+}
+function needRow(t,extra){
+  return `<div class="item" style="flex-wrap:wrap">${checkBtn(t)}<button class="tx" data-act="edit" data-id="${t.id}"><div class="nm">${esc(t.name)}</div><div class="mut small">${esc(projOf(t.projectId)?projOf(t.projectId).name:'Bandeja')}${extra?' · '+esc(extra):''}</div>${logLine(t)}</button></div>`;
+}
+function waitRow(t){
+  const w=t.wait;
+  return `<div class="item" style="flex-wrap:wrap;padding:8px 12px"><button class="tx" data-act="edit" data-id="${t.id}" style="padding-left:0"><div class="nm">${esc(t.name)}</div><div class="mut small">${esc(waitText(t))}${w.n?' · ya le preguntaste '+w.n+(w.n===1?' vez':' veces'):''}</div>${(lastLog(t)||{}).kind==='espera'?'':logLine(t)}</button>
+  <div class="rw" style="width:100%;gap:6px"><button class="btn sm" data-act="waitclear" data-id="${t.id}">Ya respondió</button><button class="btn sm" data-act="waitchase" data-id="${t.id}">Pregunté de nuevo</button><button class="btn sm" style="flex:none" data-act="waitopen" data-id="${t.id}" aria-label="Cambiar la espera">✎</button></div></div>`;
+}
+function staleRow(t){
+  return `<div class="item" style="flex-wrap:wrap;padding:8px 12px 8px 4px">${checkBtn(t)}<button class="tx" data-act="edit" data-id="${t.id}"><div class="nm">${esc(t.name)}</div><div class="mut small">${esc(projOf(t.projectId)?projOf(t.projectId).name:'Bandeja')} · sin moverse desde el ${esc(fmtDay(Core.touchedOf(t)))}</div></button>
+  <div class="rw" style="width:100%;gap:6px;padding-left:40px"><button class="btn sm" data-act="splitopen" data-id="${t.id}">Partir en pasos</button><button class="btn sm" data-act="waitopen" data-id="${t.id}">Está esperando</button></div></div>`;
+}
+function sheetNeeds(s){
+  const n=Core.needs(db,Date.now());let h=`<h2>Qué te necesita</h2>`;
+  const sec=(k,title,list,fn,tip)=>{if(!list.length)return;h+=`<div class="sec" id="nd-${k}" style="margin-top:6px">${title} (${list.length})</div>${tip?`<div class="mut small" style="margin:-4px 4px 8px">${tip}</div>`:''}`+list.map(fn).join('');};
+  sec('overdue','Vencidas',n.overdue,t=>needRow(t,dueLabel(t.due)),'Si la fecha ya no sirve, abrila y poné una nueva.');
+  sec('today','Vencen hoy',n.today,t=>needRow(t,''));
+  sec('chase','Para reclamar hoy',n.chase,waitRow);
+  sec('waiting','Esperando a otros',n.waiting,waitRow);
+  sec('stale','Quietas hace más de 2 semanas',n.stale,staleRow,'Si no avanza, suele faltar un primer paso chico, o está esperando a alguien.');
+  if(!n.overdue.length&&!n.today.length&&!n.chase.length&&!n.waiting.length&&!n.stale.length)h+=`<p class="mut" style="margin:0">Nada por ahora.</p>`;
+  h+=`<button class="btn blk" data-act="copyneeds">Copiar este resumen</button><button class="btn blk" data-act="closesheet">Cerrar</button>`;
+  return h;
+}
+function needsText(){
+  const n=Core.needs(db,Date.now()),L=[];L.push('Qué me necesita · '+new Date().toLocaleDateString('es-AR',{weekday:'long',day:'numeric',month:'long'}));
+  const pj=t=>projOf(t.projectId)?' ['+projOf(t.projectId).name+']':'';
+  if(n.overdue.length){L.push('','Vencidas:');n.overdue.forEach(t=>L.push('- '+t.name+pj(t)+' ('+dueLabel(t.due)+')'));}
+  if(n.today.length){L.push('','Vencen hoy:');n.today.forEach(t=>L.push('- '+t.name+pj(t)));}
+  if(n.chase.length){L.push('','Reclamar hoy:');n.chase.forEach(t=>L.push('- '+t.wait.who+': '+t.name+pj(t)+' (esperando desde el '+fmtDay(t.wait.since)+')'));}
+  if(n.waiting.length){L.push('','Esperando:');n.waiting.forEach(t=>L.push('- '+t.wait.who+': '+t.name+pj(t)+(t.wait.follow?' (reclamar '+relDay(t.wait.follow)+')':'')));}
+  if(n.stale.length){L.push('','Quietas:');n.stale.forEach(t=>L.push('- '+t.name+pj(t)+' (desde el '+fmtDay(Core.touchedOf(t))+')'));}
+  return L.join('\n');
+}
+function sheetWait(s){
+  const t=taskOf(s.id),w=t.wait||{},f=w.follow||(Date.now()+3*86400000),pp=people();
+  return `<h2>${t.wait?'Esperando':'¿A quién o qué esperás?'}</h2><p class="mut" style="margin:0">«${esc(t.name)}». Mientras espera, no te la propongo en «Hoy»; el día que elijas te aviso para volver a preguntar.</p>
+  <label class="fld">A quién o qué esperás<input id="wt-who" data-focus list="wt-ppl" value="${esc(w.who||'')}" placeholder="Ej.: el plomero, el corralón, Prefectura"></label>
+  <datalist id="wt-ppl">${pp.map(x=>`<option value="${esc(x)}">`).join('')}</datalist>
+  <label class="fld">Qué tiene que pasar (opcional)<input id="wt-what" value="${esc(w.what||'')}" placeholder="Ej.: que mande el presupuesto"></label>
+  <label class="fld">Volver a preguntar el<input id="wt-follow" type="date" value="${dateVal(f)}"></label>
+  <div class="chips">${[[1,'Mañana'],[3,'En 3 días'],[7,'En una semana'],[14,'En 2 semanas']].map(x=>`<button class="chip" data-act="waitdays" data-n="${x[0]}">${x[1]}</button>`).join('')}</div>
+  <div class="rw"><button class="btn" data-act="waitback">Cancelar</button><button class="btn pri" style="font-size:16px" data-act="waitsave" data-id="${t.id}">Guardar</button></div>
+  ${t.wait?`<button class="btn blk" data-act="waitclear" data-id="${t.id}">Ya respondió o llegó: dejar de esperar</button>`:''}`;
+}
+function sheetNote(s){
+  const t=taskOf(s.id),l=(t.log||[]).slice(-4).reverse();
+  return `<h2>Anotar novedad</h2><p class="mut" style="margin:0">«${esc(t.name)}». Algo corto: qué pasó o qué averiguaste. Queda con la fecha de hoy.</p>
+  <label class="fld">Novedad<textarea id="nt-text" data-focus rows="3" placeholder="Ej.: llamé al corralón, traen la arena el martes"></textarea></label>
+  <div class="rw"><button class="btn" data-act="closesheet">Cancelar</button><button class="btn pri" style="font-size:16px" data-act="notesave" data-id="${t.id}">Anotar</button></div>
+  ${l.length?'<div class="sec">Anteriores</div>'+l.map(x=>`<div class="small" style="padding:2px 4px"><b>${esc(fmtDay(x.at))}</b> · ${esc(x.text)}</div>`).join(''):''}`;
+}
+function logListHTML(t){const l=(t.log||[]).slice().reverse();return l.length?l.slice(0,8).map(x=>`<div class="small" style="padding:3px 0;border-bottom:1px solid var(--line)"><b>${esc(fmtDay(x.at))}</b> · ${esc(x.text)}</div>`).join('')+(l.length>8?`<div class="mut small">y ${l.length-8} más antiguas</div>`:''):'<div class="mut small">Todavía no anotaste novedades.</div>';}
+function followBlock(t){
+  let h='<div class="sec" style="margin:6px 0 0">Seguimiento</div>';
+  if(Core.isWaiting(t))h+=`<div class="why">${esc(waitText(t))}</div><div class="rw"><button class="btn sm" data-act="waitclear" data-id="${t.id}">Ya respondió</button><button class="btn sm" data-act="waitopen" data-id="${t.id}">Cambiar espera</button></div>`;
+  else if(t.status!=='done')h+=`<button class="btn sm blk" data-act="waitopen" data-id="${t.id}">Está esperando a alguien o algo</button>`;
+  h+=`<div class="fld" style="margin-top:4px">Novedades</div><div class="rw"><input id="tk-log" aria-label="Nueva novedad" placeholder="Qué pasó hoy…" style="flex:1;min-height:44px;border:1px solid var(--line2);border-radius:10px;padding:0 10px;font-size:16px;background:#fff"><button class="btn sm" style="flex:none" data-act="logadd" data-id="${t.id}">Anotar</button></div><div id="tk-logs">${logListHTML(t)}</div>`;
+  return h;
+}
+function nextInfo(pid,ranked){
+  const ns=Core.nextStep(db,pid,Date.now(),ranked),total=db.tasks.filter(t=>t.projectId===pid).length;
+  if(!total)return {cls:'warn',txt:'Sin tareas: anotá el primer paso.',id:null};
+  if(ns.kind==='task')return {cls:'',txt:'Sigue: '+ns.task.name,id:ns.task.id};
+  if(ns.kind==='wait'){const who=[...new Set(ns.tasks.map(t=>t.wait.who))];return {cls:'',txt:'Esperando a '+who.slice(0,3).join(', ')+(who.length>3?' y otros':''),id:ns.tasks[0].id};}
+  if(ns.kind==='later')return {cls:'',txt:'Lo próximo empieza el '+fmtDay(ns.task.startAt)+': '+ns.task.name,id:ns.task.id};
+  if(ns.kind==='done')return {cls:'',txt:'Terminado',id:null};
+  return {cls:'warn',txt:'Sin próximo paso: definí qué sigue.',id:null};
+}
+/* Revisión semanal guiada */
+const REV=[['Bandeja','Vaciá la Bandeja','A cada cosa suelta decidile un lugar: hacerla ya si es corta, moverla a un proyecto o borrarla.'],
+['Esperas','Repasá lo que esperás de otros','¿Ya respondió? ¿Hay que volver a preguntar?'],
+['Fechas','Lo vencido y lo de hoy','Terminalo, o poné una fecha que de verdad puedas cumplir.'],
+['Proyectos','Cada proyecto con su próximo paso','Un proyecto sin próximo paso se queda quieto.'],
+['Quietas','Lo que no se mueve','Más de 2 semanas sin cambios. Partila en pasos chicos, marcá a quién espera, o borrala.'],
+['Semana','Lo que viene en 7 días','Para que nada te sorprenda.']];
+function viewReview(){
+  const i=S.rev,st=REV[i],now=Date.now(),n=Core.needs(db,now);let body='';
+  if(i===0){const L=db.tasks.filter(t=>!t.projectId&&t.status!=='done'&&!Core.hasChildren(db,t));body=L.length?L.map(t=>`<div class="item">${checkBtn(t)}<button class="tx" data-act="inboxmenu" data-id="${t.id}"><div class="nm">${esc(t.name)}</div><div class="mut small">${esc(fmtDur(t.durationMin))}</div><div class="rw" style="gap:4px;margin-top:4px;flex-wrap:wrap">${waitPill(t)}</div></button></div>`).join(''):emptyView('Bandeja vacía. Bien ahí.');}
+  else if(i===1){const L=n.chase.concat(n.waiting);body=L.length?L.map(waitRow).join(''):emptyView('No estás esperando nada de nadie.');}
+  else if(i===2){const L=n.overdue.concat(n.today);body=L.length?L.map(t=>needRow(t,dueLabel(t.due))).join(''):emptyView('Nada vencido.');}
+  else if(i===3){const r=Core.rank(db,now),P=db.projects.filter(p=>{const pr=Core.projectProgress(db,p.id);return !pr.total||pr.pct<100;});
+    body=P.length?P.map(p=>{const ni=nextInfo(p.id,r);return `<div class="item" style="padding:8px 12px"><button class="tx" data-act="revproj" data-id="${p.id}" style="padding-left:0"><div class="nm">${esc(p.name)}</div><div class="small ${ni.cls?'':'mut'}" style="${ni.cls?'color:#5A3510;font-weight:700':''}">${esc(ni.txt)}</div></button><span aria-hidden="true">›</span></div>`;}).join(''):emptyView('No hay proyectos abiertos.');}
+  else if(i===4){body=n.stale.length?n.stale.map(staleRow).join(''):emptyView('Todo se está moviendo.');}
+  else{const L=Core.weekAhead(db,now,7);body=L.length?L.map(x=>`<div class="item"><button class="tx" data-act="edit" data-id="${x.task.id}" style="padding-left:12px"><div class="nm">${esc(x.task.name)}</div><div class="mut small">${esc(new Date(x.at).toLocaleDateString('es-AR',{weekday:'short',day:'numeric',month:'short'}))} · ${x.kind==='due'?'vence':x.kind==='chase'?'reclamar a '+esc(x.task.wait.who):'empieza'}</div></button></div>`).join(''):emptyView('Semana sin fechas marcadas.');}
+  return `<div class="hdr"><button class="back" data-act="revexit" aria-label="Salir de la revisión">${svg('back',24,2.2)}</button><h1>Revisión semanal</h1></div>
+  <div class="chips">${REV.map((r,k)=>`<button class="chip ${k===i?'on':''}" data-act="revgo" data-n="${k}">${k+1}. ${r[0]}</button>`).join('')}</div>
+  <div class="card" style="gap:6px;padding:14px 16px"><div class="lab">Paso ${i+1} de ${REV.length}</div><div class="big-t" style="font-size:20px;line-height:26px">${st[1]}</div><div class="mut small">${st[2]}</div></div>
+  ${body}
+  <div class="rw" style="margin-top:12px"><button class="btn" data-act="revgo" data-n="${i-1}" ${i?'':'disabled'}>Atrás</button>${i<REV.length-1?`<button class="btn pri" style="font-size:16px;flex:2" data-act="revgo" data-n="${i+1}">Siguiente</button>`:`<button class="btn pri" style="font-size:16px;flex:2" data-act="revdone">Terminar revisión</button>`}</div>`;
+}
 function viewProyectos(){
   if(S.wiz)return viewWizard();
   if(S.listId&&listOf(S.listId))return viewList(listOf(S.listId));
@@ -1118,10 +1305,11 @@ function viewProyectos(){
   if(S.listsAll)return viewListas(null);
   if(S.calAll)return viewCalGlobal();
   let h=`<header class="hd"><h1>Proyectos</h1><p class="mut">${db.projects.length?'Tocá uno para ver sus tareas.':'Todavía no hay ninguno.'}</p></header>`;
+  const rk=Core.rank(db,Date.now());
   db.projects.forEach(p=>{
-    const pr=Core.projectProgress(db,p.id),sc=Core.schedule(db,p.id);
+    const pr=Core.projectProgress(db,p.id),sc=Core.schedule(db,p.id),ni=nextInfo(p.id,rk);
     h+=`<button class="card" style="text-align:left;width:100%;gap:8px;cursor:pointer" data-act="openproj" data-id="${p.id}"><div class="big-t" style="font-size:20px;line-height:26px">${esc(p.name)}</div>
-    <div class="bar"><i style="width:${pr.pct}%"></i></div><div class="mut small">${pr.pct} % · ${pr.done} de ${pr.total} hechas${sc.count?' · termina '+esc(fmtDate(sc.finish,sc.fine)):''}</div></button>`;
+    <div class="bar"><i style="width:${pr.pct}%"></i></div><div class="mut small">${pr.pct} % · ${pr.done} de ${pr.total} hechas${sc.count?' · termina '+esc(fmtDate(sc.finish,sc.fine)):''}</div><div class="small" style="${ni.cls?'color:#5A3510;font-weight:700':''}">${esc(ni.txt)}</div></button>`;
   });
   h+=`<button class="btn pri blk" style="font-size:16px;margin-top:6px" data-act="wstart">Armar un proyecto con el asistente</button><div class="rw" style="margin-top:8px"><button class="btn" data-act="newproj">Desde una plantilla</button><button class="btn" data-act="goimport">Importar XML</button></div>`;
   if(db.projects.length)h+=`<button class="btn" style="width:100%;margin-top:8px" data-act="calall">Calendario de todos los proyectos</button>`;
@@ -1149,6 +1337,7 @@ function treeRows(pid,parentId,depth,sc){
       if(t.due)badges.push(`<span class="pill ${dueClass(t.due)}">${esc(dueLabel(t.due))}</span>`);
       const np=(t.preds||[]).filter(p=>db.tasks.some(x=>x.id===p.id&&x.status!=='done')).length;
       if(np)badges.push(`<span class="pill">espera ${np}</span>`);
+      if(t.status!=='done'){const wp=waitPill(t)||stalePill(t);if(wp)badges.push(wp);}
       h+=`<div class="item ${t.status==='done'?'done':''}" style="margin-left:${depth*14}px">${checkBtn(t)}<button class="tx" data-act="edit" data-id="${t.id}"><div class="nm">${esc(t.name)}</div><div class="mut small">${meta}${t.resp?' · '+esc(t.resp):''}</div>${badges.length?`<div class="rw" style="gap:4px;margin-top:4px;flex-wrap:wrap">${badges.join('')}</div>`:''}</button></div>`;
     }
   });
@@ -1195,7 +1384,7 @@ function viewInforme(pid){
   <div class="rw"><button class="btn pri" data-act="saveretro" data-id="${pid}">Guardar notas</button><button class="btn" data-act="copyretro" data-id="${pid}">Copiar informe</button></div>`;
   return h;
 }
-function viewHoy(){return S.hoyMode==='agenda'?hoyTabs()+viewAgenda():hoyTabs()+agendaStrip()+viewHoyFoco();}
+function viewHoy(){if(S.rev!=null)return viewReview();return S.hoyMode==='agenda'?hoyTabs()+viewAgenda():hoyTabs()+agendaStrip()+viewHoyFoco();}
 function viewProyecto(pid){
   const p=projOf(pid),pr=Core.projectProgress(db,pid),sc=Core.schedule(db,pid);
   let h=`<div class="hdr"><button class="back" data-act="backproj" aria-label="Volver a proyectos">${svg('back',24,2.2)}</button><h1>${esc(p.name)}</h1></div>
@@ -1204,6 +1393,7 @@ function viewProyecto(pid){
   ${pr.total>0&&pr.pct>=100&&S.view!=='informe'?`<div class="card" style="gap:8px;margin-bottom:10px"><b>¡Proyecto terminado!</b><span class="mut small">Mirá qué aprendiste: tiempos, costos y notas.</span><button class="btn pri sm" data-act="view" data-v="informe">Ver informe</button></div>`:''}
   <div class="chips">${[['lista','Lista'],['gantt','Gantt'],['pert','PERT'],['cal','Calendario'],['rec','Recursos'],['cost','Costos'],['listas','Listas'],['informe','Informe']].map(v=>`<button class="chip ${S.view===v[0]?'on':''}" data-act="view" data-v="${v[0]}">${v[1]}</button>`).join('')}</div>
   <div class="rw" style="margin-bottom:10px"><button class="btn sm" data-act="addtask">+ Tarea</button><button class="btn sm" data-act="addphase">+ Fase</button><button class="btn sm" data-act="share" data-id="${pid}">Compartir</button><button class="btn sm" data-act="projset" data-id="${pid}">Ajustes</button></div>`;
+  if(S.view==='lista'&&pr.pct<100||S.view==='lista'&&!pr.total){const ni=nextInfo(pid);h+=ni.id?`<button class="item" style="width:100%;cursor:pointer;padding:8px 12px" data-act="edit" data-id="${ni.id}"><span class="tx" style="padding-left:0"><div class="lab" style="font-size:11px">Próximo paso</div><div class="nm">${esc(ni.txt.replace(/^Sigue: /,''))}</div></span></button>`:`<div class="${ni.cls||'why'}" style="margin-bottom:8px">${esc(ni.txt)}</div>`;}
   if(sc.cyclic)h+='<div class="warn" style="margin-bottom:8px">Hay dependencias circulares: revisá las predecesoras.</div>';
   const loose=Core.looseEnds(db,pid);
   if(loose.length)h+=`<div class="warn" style="margin-bottom:10px"><b>¿Falta un enlace?</b> Estas tareas terminan antes del final y nadie las espera: ${loose.map(esc).join(', ')}.</div>`;
@@ -1875,6 +2065,7 @@ function viewBandeja(){
     if(Core.isQuick(t))badges.push('<span class="pill t">Rápida</span>');
     if(t.startAt!=null)badges.push(`<span class="pill">empieza ${esc(fmtShort(t.startAt,true))}</span>`);
     if(t.due)badges.push(`<span class="pill ${dueClass(t.due)}">${esc(dueLabel(t.due))}</span>`);
+    {const wp=waitPill(t)||stalePill(t);if(wp)badges.push(wp);}
     h+=`<div class="item">${checkBtn(t)}<button class="tx" data-act="inboxmenu" data-id="${t.id}"><div class="nm">${esc(t.name)}</div><div class="mut small">${esc(fmtDur(t.durationMin))}</div>${badges.length?`<div class="rw" style="gap:4px;margin-top:4px;flex-wrap:wrap">${badges.join('')}</div>`:''}</button></div>`;
   });
   if(done.length)h+=`<div class="sec">Hechas (${done.length})</div>`+done.slice(-5).reverse().map(t=>`<div class="item done">${checkBtn(t)}<div class="tx"><div class="nm">${esc(t.name)}</div></div></div>`).join('');
@@ -1969,6 +2160,7 @@ function viewMas(){
   if(S.avail)return viewAvail();
   return `<header class="hd"><h1>Más</h1></header>
   <div class="card" style="gap:10px"><div class="lab">Mi tiempo</div><button class="btn blk" data-act="availopen">Mi disponibilidad y tope diario</button><p class="mut small" style="margin:0">Clases, entrenamientos protegidos y cuántas horas por día querés dedicar a proyectos.</p></div>
+  <div class="card" style="gap:10px"><div class="lab">Seguimiento</div><button class="btn blk" data-act="revstart">Revisión semanal</button><button class="btn blk" data-act="needsopen" data-sec="">Qué me necesita</button><p class="mut small" style="margin:0">${(db.meta.review&&db.meta.review.last)?'Última revisión: '+esc(fmtDate(db.meta.review.last))+'.':'Todavía no hiciste ninguna revisión.'} Toma unos 15 minutos: Bandeja, esperas, fechas, próximos pasos.</p></div>
   <div class="card" style="gap:10px"><div class="lab">Instalación</div>${instBody}<p class="mut small" style="margin:0">Una vez abierta, funciona sin conexión. Protección contra borrado automático: ${persTxt}.</p></div>
   <div class="card" style="gap:10px"><div class="lab">Importar</div><button class="btn blk" data-act="goimport">Proyecto de MS Project (.xml)</button><button class="btn blk" data-act="gsetup">Conectar agenda de Google</button><button class="btn blk" data-act="importics">Agenda de Google (.zip o .ics)</button><button class="btn blk" data-act="importjson">Restaurar copia (.json)</button></div>
   <div class="card" style="gap:10px"><div class="lab">Copia de seguridad</div><button class="btn blk" data-act="exportjson">Guardar copia (.json)</button><p class="mut small" style="margin:0">Los datos viven en este navegador (IndexedDB «Proyectos»). Tu app Backup también los puede resguardar.</p></div>
@@ -1982,6 +2174,7 @@ let gscL=0;
 function render(){
   const g0=$('#gsc');if(g0)gscL=g0.scrollLeft;
   let body='';
+  try{staleIds=new Set(Core.staleTasks(db,Date.now(),14).map(t=>t.id));}catch(e){staleIds=new Set();}
   if(S.tab==='hoy')body=viewHoy();else if(S.tab==='proyectos')body=viewProyectos();else if(S.tab==='bandeja')body=viewBandeja();else if(S.tab==='decidir')body=viewDecidir();else body=viewMas();
   const nav=[['hoy','Hoy','hoy'],['proyectos','Proyectos','proy'],['bandeja','Bandeja','band'],['decidir','Decidir','dec'],['mas','Más','mas']];
   $('#app').innerHTML=`<main class="scr">${body}</main><button class="fab" data-act="capture" aria-label="Anotar algo rápido">${svg('plus',26,2.2)}</button><nav class="nav" aria-label="Navegación principal"><div>${nav.map(n=>`<button data-act="tab" data-tab="${n[0]}" ${S.tab===n[0]?'aria-current="page" class="on"':''}>${svg(n[2])}<span>${n[1]}</span></button>`).join('')}</div></nav>`;
@@ -2111,6 +2304,7 @@ function celebrateHTML(){
   const c=S.celebrate,nx=c.next;
   return `<div class="full" role="dialog" aria-modal="true" aria-label="Tarea hecha"><div><svg class="check-svg" width="96" height="96" viewBox="0 0 24 24" fill="none" stroke="#0F766E" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10" stroke-width="1.6"/><path d="M7 12.5l3.2 3.2L17 9"/></svg>
   <div class="lab">Hecha</div><div class="big-t">${esc(c.name)}</div><div class="mut">Hoy ya cerraste ${c.n} ${c.n===1?'cosa':'cosas'}.</div>
+  <label class="fld" style="width:100%;text-align:left">¿Cómo sabés que quedó hecha? (opcional)<input id="cel-proof" autocomplete="off" placeholder="Ej.: probé la bisagra y cierra bien"></label>
   ${nx?`<button class="btn pri blk" data-act="startnext" data-id="${nx.id}">Seguir con: ${esc(nx.name.length>34?nx.name.slice(0,33)+'…':nx.name)}</button>`:''}<button class="btn blk" data-act="closecel">${nx?'Por ahora, listo':'Listo'}</button></div></div>`;
 }
 
@@ -2119,6 +2313,9 @@ function sheetHTML(){
   if(s.type==='task')inner=sheetTask(s);
   else if(['newlist','listset','liitem','licat','liadd','liimport'].includes(s.type))inner=sheetList(s);
   else if(s.type==='res')inner=sheetRes(s);
+  else if(s.type==='wait')inner=sheetWait(s);
+  else if(s.type==='note')inner=sheetNote(s);
+  else if(s.type==='needs')inner=sheetNeeds(s);
   else if(s.type==='blk')inner=sheetBlk(s);
   else if(s.type==='eco')inner=sheetEco(s);
   else if(s.type==='gsetup')inner=`<h2>Conectar con Google</h2>
@@ -2160,7 +2357,7 @@ function sheetHTML(){
     inner=`<h2>Mover a proyecto</h2>${db.projects.length?db.projects.map(p=>`<button class="btn blk" style="justify-content:flex-start" data-act="domove" data-id="${s.id}" data-pid="${p.id}">${esc(p.name)}</button>`).join(''):'<p class="mut">Todavía no hay proyectos.</p>'}<button class="btn blk" data-act="closesheet">Cancelar</button>`;
   }else if(s.type==='inboxmenu'){
     const t=taskOf(s.id);
-    inner=`<h2>${esc(t.name)}</h2><button class="btn blk" data-act="edit" data-id="${t.id}">Editar</button><button class="btn blk" data-act="start" data-id="${t.id}">Empezar ahora</button><button class="btn blk" data-act="moveopen" data-id="${t.id}">Mover a un proyecto</button><button class="btn blk" data-act="toproj" data-id="${t.id}">Convertir en proyecto</button><button class="btn blk dng" data-act="deltask" data-id="${t.id}">Eliminar</button><button class="btn blk" data-act="closesheet">Cerrar</button>`;
+    inner=`<h2>${esc(t.name)}</h2><button class="btn blk" data-act="edit" data-id="${t.id}">Editar</button><button class="btn blk" data-act="start" data-id="${t.id}">Empezar ahora</button><button class="btn blk" data-act="moveopen" data-id="${t.id}">Mover a un proyecto</button><button class="btn blk" data-act="waitopen" data-id="${t.id}">${t.wait?'Cambiar la espera':'Está esperando a alguien'}</button><button class="btn blk" data-act="toproj" data-id="${t.id}">Convertir en proyecto</button><button class="btn blk dng" data-act="deltask" data-id="${t.id}">Eliminar</button><button class="btn blk" data-act="closesheet">Cerrar</button>`;
   }else if(s.type==='import'){
     const pa=s.parsed;
     inner=`<h2>Importar «${esc(Core.cleanName(pa.name)||'proyecto')}»</h2>
@@ -2200,6 +2397,7 @@ function sheetTask(s){
   <label class="pred"><label><input id="tk-star" type="checkbox" ${t.starred?'checked':''}> <span>Marcar como importante (máx. 3 por proyecto)</span></label></label>
   ${pool.length?`<div class="fld">Antes de esta tarea hay que terminar…</div>${pool.map(x=>{const p=(t.preds||[]).find(q=>q.id===x.id);return `<div class="pred" data-pred="${x.id}"><label><input type="checkbox" ${p?'checked':''}> <span>${esc(x.name)}</span></label><div class="predx"><select aria-label="Tipo de enlace"><option value="FS" ${(p&&p.type)==='FS'||!p?'selected':''}>Fin → inicio</option><option value="SS" ${p&&p.type==='SS'?'selected':''}>Inicio → inicio</option><option value="FF" ${p&&p.type==='FF'?'selected':''}>Fin → fin</option><option value="SF" ${p&&p.type==='SF'?'selected':''}>Inicio → fin</option></select><input type="number" step="any" aria-label="Demora en horas" placeholder="demora (h)" value="${p&&p.lag?p.lag/60:''}"></div></div>`;}).join('')}`:''}
   ${taskResBlock(t)}
+  ${isNew?'':followBlock(t)}
   <label class="fld">Notas<textarea id="tk-notes">${esc(t.notes||'')}</textarea></label>
   <div class="rw"><button class="btn" data-act="closesheet">Cancelar</button><button class="btn pri" style="font-size:16px" data-act="savetask">Guardar</button></div>
   ${isNew?'':`<div class="rw"><button class="btn sm" data-act="splitopen" data-id="${t.id}">Partir en pasos</button><button class="btn sm dng" data-act="deltask" data-id="${t.id}">Eliminar</button></div>`}`;
@@ -2216,22 +2414,24 @@ function addInbox(name,pid){
 function startTimer(id){
   const t=taskOf(id);if(!t)return;
   db.meta.brk=null;if(!db.meta.timer||db.meta.timer.taskId!==id)db.meta.timer={taskId:id,total:focusMin(t)*60000,acc:0,since:Date.now()};
-  t.status='doing';S.sheet=null;S.celebrate=null;save();render();
+  t.status='doing';t.touchedAt=Date.now();S.sheet=null;S.celebrate=null;save();render();
 }
+function saveProof(){const c=S.celebrate,i=$('#cel-proof');if(!c||!i)return;const v=i.value.trim().replace(/^hecha:?\s*/i,'');const t=taskOf(c.id);if(t&&v){Core.addLog(t,'Hecha: '+v,Date.now(),'prueba');save();}}
 function finishTask(id){
   {const tm0=db.meta.timer,t0=taskOf(id);if(tm0&&tm0.taskId===id&&t0)t0.spentMin=(t0.spentMin||0)+Math.max(1,Math.round(timerLeft().el/60000));}
   Core.complete(db,id,Date.now());
   db.meta.timer=null;
   const t=taskOf(id),r=Core.rank(db,Date.now());
-  S.celebrate={name:t.name,n:doneToday(),next:r[0]?r[0].task:null};
+  if(t.wait){t.wait=null;}
+  S.celebrate={id:t.id,name:t.name,n:doneToday(),next:r[0]?r[0].task:null};
   if(t.projectId){const lo=Core.stockInfo(db,t.projectId).filter(x=>x.real<0&&(t.assign||[]).some(a=>a.rid===x.r.id));if(lo.length)setTimeout(()=>toast('Ojo: no alcanzaba el stock de '+lo.map(x=>x.r.name).join(', ')+'.'),400);}
   S.offset=0;save();render();
 }
-function readTaskForm(){
+function readTaskForm(next){
   const s=S.sheet,isNew=!s.id,t=isNew?s.draft:taskOf(s.id),L=$('#layer');
   const vv0=id=>{const e=L.querySelector(id);return e?e.value:'';};
   const name=L.querySelector('#tk-name').value.trim();
-  if(!name){toast('Poné un nombre.');return;}
+  if(!name){toast('Poné un nombre.');return false;}
   const dv=L.querySelector('#tk-dur').value,unit=L.querySelector('#tk-unit').value;
   const qtyRaw=parseInt(vv0('#tk-qty'),10),scEl=L.querySelector('#tk-scope'),scope=scEl&&scEl.value||null;let qty=qtyRaw>1?qtyRaw:null;
   if(scope){const m=parseInt(scEl.selectedOptions[0].dataset.m,10)||1;qty=m>1?m:null;}
@@ -2265,8 +2465,9 @@ function readTaskForm(){
   t.name=name;t.durationMin=dur;t.due=parseDateVal(L.querySelector('#tk-due').value,true);{const sd=L.querySelector('#tk-sd').value,st=L.querySelector('#tk-st').value;if(sd){const [y,m,d]=sd.split('-').map(Number),[hh,mm]=(st||'00:00').split(':').map(Number);t.startAt=new Date(y,m-1,d,hh||0,mm||0).getTime();}else t.startAt=null;}t.resp=L.querySelector('#tk-resp').value.trim();
   t.starred=star;t.notes=L.querySelector('#tk-notes').value;t.preds=preds;
   if(ph)t.parentId=ph.value||null;
+  t.touchedAt=Date.now();
   if(isNew)db.tasks.push(t);
-  S.sheet=null;save();render();
+  S.sheet=next||null;save();render();return true;
 }
 function download(name,text,type){
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:type||'application/json'}));a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);
@@ -2294,8 +2495,31 @@ function act(a,d,el){
     case 'toggle':{const t=taskOf(d.id);if(!t)break;if(t.status==='done'){Core.reopen(db,d.id);save();render();}else{finishTask(d.id);}break;}
     case 'other':S.offset++;render();break;
     case 'start':startTimer(d.id);break;
-    case 'startnext':S.celebrate=null;startTimer(d.id);break;
-    case 'closecel':S.celebrate=null;render();break;
+    case 'startnext':saveProof();S.celebrate=null;startTimer(d.id);break;
+    case 'closecel':saveProof();S.celebrate=null;render();break;
+    case 'needsopen':S.sheet={type:'needs'};drawLayer();if(d.sec){const e=document.getElementById('nd-'+d.sec);if(e)e.scrollIntoView({block:'start'});}break;
+    case 'copyneeds':{const tx=needsText();try{navigator.clipboard.writeText(tx).then(()=>toast('Resumen copiado.'),()=>toast('No pude copiar.'));}catch(e){toast('No pude copiar.');}break;}
+    case 'waitopen':{const t=taskOf(d.id);if(!t)break;const back=S.sheet&&['task','needs'].includes(S.sheet.type)?(S.sheet.type==='task'?{type:'task',id:S.sheet.id}:{type:'needs'}):null;
+      const nx={type:'wait',id:d.id,back};
+      if(S.sheet&&S.sheet.type==='task'&&$('#tk-name')){if(!readTaskForm(nx))break;}else{S.sheet=nx;drawLayer();}break;}
+    case 'waitdays':{const i=$('#wt-follow');if(i){i.value=dateVal(Date.now()+(+d.n)*86400000);if(typeof dpRefresh==='function')dpRefresh(i);}break;}
+    case 'waitback':{const b=S.sheet&&S.sheet.back;S.sheet=b||null;if(b)drawLayer();else render();break;}
+    case 'waitsave':{const t=taskOf(d.id),L=$('#layer'),who=L.querySelector('#wt-who').value.trim();if(!t)break;if(!who){toast('Poné a quién o qué esperás.');break;}
+      const fv=L.querySelector('#wt-follow').value;Core.setWait(t,who,L.querySelector('#wt-what').value,fv?parseDateVal(fv):null,Date.now());
+      if(t.status==='doing')t.status='todo';if(db.meta.timer&&db.meta.timer.taskId===t.id)db.meta.timer=null;
+      const b=S.sheet&&S.sheet.back;S.sheet=b||null;S.offset=0;save();render();toast(fv?'Te aviso '+relDay(parseDateVal(fv))+' para volver a preguntar.':'Anotado: esperando a '+who+'.');break;}
+    case 'waitclear':{const t=taskOf(d.id);if(!t||!t.wait)break;Core.clearWait(t,null,Date.now());
+      if(S.sheet&&S.sheet.type==='task'&&$('#tk-name')){readTaskForm({type:'task',id:S.sheet.id});}
+      else{if(S.sheet&&S.sheet.type==='wait')S.sheet=S.sheet.back||null;save();render();}toast('Listo: «'+t.name+'» vuelve a «Hoy».');break;}
+    case 'waitchase':{const t=taskOf(d.id);if(!t||!t.wait)break;Core.chaseAgain(t,parseDateVal(dateVal(Date.now()+3*86400000)),Date.now());save();render();toast('Te aviso de nuevo en 3 días.');break;}
+    case 'noteopen':S.sheet={type:'note',id:d.id};drawLayer();break;
+    case 'notesave':{const t=taskOf(d.id),v=($('#nt-text')||{}).value||'';if(!t)break;if(!Core.addLog(t,v,Date.now())){toast('Escribí la novedad.');break;}S.sheet=null;save();render();toast('Novedad anotada.');break;}
+    case 'logadd':{const t=taskOf(d.id),i=$('#tk-log');if(!t||!i)break;if(!Core.addLog(t,i.value,Date.now())){toast('Escribí la novedad.');break;}save();i.value='';const box=$('#tk-logs');if(box)box.innerHTML=logListHTML(t);toast('Novedad anotada.');break;}
+    case 'revstart':S.rev=0;S.tab='hoy';S.sheet=null;S.pid=null;render();window.scrollTo(0,0);break;
+    case 'revgo':{const n=+d.n;if(n>=0&&n<REV.length){S.rev=n;render();window.scrollTo(0,0);}break;}
+    case 'revexit':S.rev=null;render();window.scrollTo(0,0);break;
+    case 'revproj':S.tab='proyectos';S.pid=d.id;S.view='lista';S.listId=null;render();window.scrollTo(0,0);toast('Cuando termines, volvé a «Hoy» para seguir la revisión.');break;
+    case 'revdone':{db.meta.review={last:Date.now(),n:((db.meta.review||{}).n||0)+1};S.rev=null;save();render();window.scrollTo(0,0);const nx=new Date(Date.now()+7*86400000);toast('Revisión hecha. La próxima: '+nx.toLocaleDateString('es-AR',{weekday:'long',day:'numeric',month:'long'})+'.');break;}
     case 'tpause':{const tm=db.meta.timer;if(!tm)break;if(tm.since){tm.acc+=Date.now()-tm.since;tm.since=null;}else tm.since=Date.now();save();drawLayer();break;}
     case 'tmore':{const tm=db.meta.timer;if(tm){tm.total+=10*60000;tm.alerted=false;save();drawLayer();}break;}
     case 'tbreak':{const tm=db.meta.timer;if(!tm)break;const t=taskOf(tm.taskId);if(t)t.spentMin=(t.spentMin||0)+Math.round(timerLeft().el/60000);
