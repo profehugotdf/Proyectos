@@ -1324,7 +1324,14 @@ function treeRows(pid,parentId,depth,sc){
       const pr=Core.progressOf(Core.leafDesc(db,t.id)),col=S.collapsed[t.id];
       h+=`<button class="grp" data-act="collapse" data-id="${t.id}" aria-expanded="${!col}" style="padding-left:${4+depth*14}px"><span>${col?'▸':'▾'}</span><span style="flex:1">${esc(t.name)}</span><span class="pill">${pr.pct} %</span></button>`;
       if(!col)h+=treeRows(pid,t.id,depth+1,sc);
-    }else{
+    }else h+=leafRow(t,depth,sc,pid);
+  });
+  return h;
+}
+function leafRow(t,depth,sc,pid){
+  let h='';
+  {
+    {
       const s=sc.map[t.id];
       let meta=esc(fmtDur(t.durationMin))+(t.qty>1&&t.durationMin!=null?' ('+t.qty+' × '+esc(fmtDur(Math.round(t.durationMin/t.qty)))+')':'');
       if(t.percent>0&&t.percent<100&&t.status!=='done')meta+=' · '+t.percent+' %';
@@ -1340,7 +1347,7 @@ function treeRows(pid,parentId,depth,sc){
       if(t.status!=='done'){const wp=waitPill(t)||stalePill(t);if(wp)badges.push(wp);}
       h+=`<div class="item ${t.status==='done'?'done':''}" style="margin-left:${depth*14}px">${checkBtn(t)}<button class="tx" data-act="edit" data-id="${t.id}"><div class="nm">${esc(t.name)}</div><div class="mut small">${meta}${t.resp?' · '+esc(t.resp):''}</div>${badges.length?`<div class="rw" style="gap:4px;margin-top:4px;flex-wrap:wrap">${badges.join('')}</div>`:''}</button></div>`;
     }
-  });
+  }
   return h;
 }
 function retroText(pid){
@@ -1404,7 +1411,15 @@ function viewProyecto(pid){
   if(S.view==='cost')return h+viewCostos(pid);
   if(S.view==='listas')return h+viewListas(pid);
   if(S.view==='informe')return h+viewInforme(pid);
-  const rows=treeRows(pid,null,0,sc);
+  const ls=S.lsort||'orden',nT=db.tasks.filter(t=>t.projectId===pid).length;
+  let rows;
+  if(ls!=='orden'){
+    const m=id=>sc.map[id]||{es:0,ef:0},big=9e15,key={inicio:t=>m(t.id).es,fin:t=>m(t.id).ef,limite:t=>t.due||big,duracion:t=>-(t.durationMin||0)}[ls]||(()=>0);
+    const lf=db.tasks.filter(t=>t.projectId===pid&&!Core.hasChildren(db,t)),pend=lf.filter(t=>t.status!=='done'),dn=lf.filter(t=>t.status==='done');
+    pend.sort((a,b)=>key(a)-key(b)||m(a.id).es-m(b.id).es);dn.sort((a,b)=>key(a)-key(b)||m(a.id).es-m(b.id).es);
+    rows=pend.concat(dn).map(t=>leafRow(t,0,sc,pid)).join('');
+  }else rows=treeRows(pid,null,0,sc);
+  if(nT>1)h+=`<div class="rw" style="margin-bottom:8px;align-items:center"><label class="small mut" for="lsort" style="flex:none">Ordenar por</label><select id="lsort" style="flex:1;min-height:44px;border:1px solid var(--line2);border-radius:10px;background:var(--card);color:var(--ink);padding:0 10px;font-size:16px">${[['orden','Orden del proyecto'],['inicio','Fecha de inicio'],['fin','Fecha de fin'],['limite','Fecha límite'],['duracion','Duración (la más larga primero)']].map(o=>`<option value="${o[0]}" ${ls===o[0]?'selected':''}>${o[1]}</option>`).join('')}</select></div>`+(ls!=='orden'?`<div class="mut small" style="margin:0 2px 8px">Las tareas hechas van al final. Sin fases ni sangrías. Volvé a «Orden del proyecto» para verlas agrupadas.</div>`:'');
   h+=rows||'<div class="empty"><p class="mut" style="margin:0">Este proyecto no tiene tareas. Agregá la primera con «+ Tarea».</p></div>';
   return h;
 }
@@ -2788,6 +2803,7 @@ document.addEventListener('input',e=>{
 document.addEventListener('change',e=>{
   const t=e.target;
   if(t.id==='gsort'){S.gsort=t.value;render();return;}
+  if(t.id==='lsort'){S.lsort=t.value;render();return;}
   if(t.id==='rs-kind'&&S.sheet&&S.sheet.type==='res'){act('reskind',{},t);return;}
   if(t.id==='f-ics'&&t.files[0]){
     const file=t.files[0];
